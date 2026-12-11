@@ -17,15 +17,16 @@ Spring Boot 기반 동기 Servlet Testbed에서 HikariCP와 MySQL 8.4를 사용�
 - 획득 성공 경계 이후 `unwrap(JdbcConnection.class)`과 Connector/J `getId()`를 후보로 사용한다. 원시 연결은 ID 조회 동안만 쓰며 추가 SQL이나 원시 연결에 대한 close를 수행하지 않는다. 추출 실패는 `UNAVAILABLE`으로 기록하고 원래 연결을 반환한다.
 - `close()`는 원래 위임의 호출과 결과를 보존한다. 성공·실패한 시도를 구분하며 실패 후 실제로 재시도한 경우 같은 Lease에 연결한다. 이미 성공한 Lease의 후속 close가 두 번째 성공 종료를 만들지 않도록 한다. 확인되지 않은 반환은 열린 상태나 불완전 Lease로 남긴다.
 
-## 이벤트 스키마 초안
+## 이벤트 스키마 v1
 
-UTF-8 JSONL. 파일마다 하나의 `captureId`와 시작·종료 레코드를 사용한다. 아래 이름과 필드는 구현 및 검증 결과에 따라 Slice 1에서 확정한다.
+UTF-8 JSONL. 파일마다 하나의 `captureId`와 시작 레코드를 사용한다. Writer가 완료할 수 있을 때 종료 레코드를 남긴다.
 
 | 필드 | 의미 |
 | --- | --- |
-| `schemaVersion`, `captureId`, `eventId`, `type` | 초안 스키마 버전 `1`, 파일의 캡처 ID, 캡처 내 고유 이벤트 ID, 이벤트 유형 |
+| `schemaVersion`, `captureId`, `eventId`, `type` | 스키마 버전 `1`, 파일의 캡처 ID, 캡처 내 고유 이벤트 ID, 이벤트 유형 |
 | `startOffsetNanos`, `endOffsetNanos`, `durationNanos` | 캡처 시작 시점의 nanoTime을 뺀 정수 나노초. 구간은 `[start,end)`이며 `duration = end - start`. 순간 이벤트는 동일 시작·종료와 지속 시간 0 |
 | `requestId?`, `transactionId?` | 호출 당시 관측한 요청·트랜잭션 ID. 컨텍스트가 없거나 연결을 입증할 수 없으면 생략 |
+| `acquiredRequestId?`, `acquiredTransactionId?` | JDBC 호출 및 반납에서 보존하는 획득 당시 컨텍스트. 현재 호출 컨텍스트와 독립적으로 유지 |
 | `acquireAttemptId?`, `leaseId?` | 논리 획득 시도 ID와 획득 성공으로 생성된 Lease ID. SQL 및 반환은 Lease ID로 연결 |
 | `poolName?`, `jvmThreadId?` | 풀 이름과 관측 호출 시작 시점의 JVM 스레드 ID. 스레드 ID는 요청이나 Lease 식별자가 아니다 |
 | `mysqlConnectionId?`, `mysqlSessionStatus?` | 서버 세션 ID와 `AVAILABLE`/`UNAVAILABLE`. `mysqlThreadId`는 별도 Performance Schema 식별자로 Slice 3에서 사용 |
@@ -35,7 +36,7 @@ UTF-8 JSONL. 파일마다 하나의 `captureId`와 시작·종료 레코드를 �
 
 | 유형 | 필수 내용 |
 | --- | --- |
-| `CAPTURE_START` | UTC wall-clock 앵커와 단조 시계 기준 시작, 제품 및 런타임 버전, 민감 값이 없는 캡처 설정 |
+| `CAPTURE_START` | `utcAnchor`, 시작 오프셋 0, `javaVersion`, `screeVersion`, `bufferCapacity`, `drainTimeoutMillis` |
 | `HTTP_REQUEST` | 요청 시작·종료, `requestId`, 메서드, 확인 가능한 라우트 템플릿·응답 상태 및 결과 |
 | `TX_BOUNDARY` | `transactionId`와 `BEFORE_BEGIN`/`AFTER_BEGIN`/`BEFORE_COMMIT`/`AFTER_COMMIT`/`BEFORE_ROLLBACK`/`AFTER_ROLLBACK`, 후속 콜백의 결과와 실패 정보. 콜백 자체는 순간 이벤트 |
 | `LEASE_ACQUIRE` | `acquireAttemptId`, 위임 시작·완료, 풀·결과. 성공 시 `leaseId` 및 세션 조회 상태, 관측한 요청·트랜잭션 연결 |
@@ -43,7 +44,7 @@ UTF-8 JSONL. 파일마다 하나의 `captureId`와 시작·종료 레코드를 �
 | `JDBC_COMMIT` / `JDBC_ROLLBACK` | `leaseId`, 호출 종류, 실제 JDBC 호출 구간과 결과 |
 | `JDBC_OTHER` | `leaseId`, 선택한 기타 JDBC API 이름, 호출 구간과 결과 |
 | `LEASE_RELEASE` | `leaseId`, `close()` 호출 시작·종료 및 결과. 성공한 Lease 종료는 한 번만 표현 |
-| `CAPTURE_END` | 종료 및 drain 결과, 관측·기록·드롭·미기록 수, 확인 가능한 미반납 Lease 수, Writer 실패 여부, `COMPLETE` 또는 `INCOMPLETE` |
+| `CAPTURE_END` | drain 구간, `observed`, `written`, `dropped`, `unwritten`, `openLeases`, `inFlight`, `writerFailed`, `drainTimedOut`과 `COMPLETE` 또는 `INCOMPLETE` |
 
 정상 캡처 종료는 새 이벤트 접수를 닫고 제한 시간 내에 기록을 마무리한다. 큐가 가득 차면 대기 대신 드롭을 계수한다. 파일에 쓸 수 있을 때 시작과 종료 메타데이터를 데이터 큐와 별도로 기록한다. 종료 누락·잘린 줄·Writer 실패·드롭·drain 중단으로 빠진 증거는 불완전 상태로 취급한다. 파일이 쓰이지 않는 오류는 캡처 상태나 제한적인 진단으로 드러내며 JDBC 오류를 대체하지 않는다. 기본 데이터 보호는 [제품 계약](../SPEC.md#데이터와-증거)을 따른다.
 
@@ -69,3 +70,5 @@ UTF-8 JSONL. 파일마다 하나의 `captureId`와 시작·종료 레코드를 �
 ## 구현 후 학습 가이드
 
 [로드맵의 학습 방식](../ROADMAP.md#코드-기반-학습)에 따라 실제 호출 스택과 테스트를 연결한다. 핵심은 JDBC 논리 연결과 물리 세션, HikariCP `ProxyConnection`/`ConcurrentBag`, Spring 리소스 바인딩과 Listener, 동적 프록시 또는 래퍼, 세션 ID의 생명주기, 단조 시간 및 비동기 기록·드롭이다.
+
+[실제 코드 흐름](../../learning/01-lease-capture.md)과 [검증 결과](../../../results/slice-01.md)를 같이 볼 수 있다.

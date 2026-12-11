@@ -1,0 +1,28 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '4.1.0'
+}
+
+dependencies {
+    implementation platform(springBootBom)
+    implementation project(':capture')
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+}
+
+testing {
+    suites {
+        integrationTest(JvmTestSuite) {
+            useJUnitJupiter()
+            dependencies {
+                implementation project()
+                implementation platform(springBootBom)
+                implementation 'com.mysql:mysql-connector-j'
+                implementation 'org.testcontainers:testcontainers-mysql'
+                implementation 'org.testcontainers:testcontainers-junit-jupiter'
+            }
+        }
+    }
+}
+
+configurations.integrationTestImplementation.extendsFrom(configurations.implementation)
