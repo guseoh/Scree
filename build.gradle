@@ -1,0 +1,22 @@
+plugins {
+    id 'java-base'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+def compiler = javaToolchains.compilerFor(java.toolchain)
+def verifyJavaToolchain = tasks.register('verifyJavaToolchain') {
+    group = 'verification'
+    description = 'Resolves the Java compiler required by the build.'
+    doLast {
+        logger.lifecycle("Java compiler toolchain: ${compiler.get().metadata.languageVersion}")
+    }
+}
+
+tasks.named('check') {
+    dependsOn(verifyJavaToolchain)
+}

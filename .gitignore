@@ -1,0 +1,29 @@
+# Gradle and IDE output
+.gradle/
+build/
+out/
+.idea/
+*.iml
+
+# Local credentials and machine configuration
+.env
+.env.*
+local.properties
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+secrets/
+
+# Raw capture and experiment output
+captures/
+*.jsonl
+*.jsonl.*
+*.log
+*.log.*
+*.hprof
+*.pcap
+*.pcapng
+/experiments/**/raw/
+/results/**/raw/
