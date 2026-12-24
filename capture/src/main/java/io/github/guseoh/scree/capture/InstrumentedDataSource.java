@@ -1,23 +1,33 @@
 package io.github.guseoh.scree.capture;
 
+import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
+import io.github.guseoh.scree.core.event.ScreeEvent;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Supplier;
 
 /** Install directly above the target pool, below any lazy connection proxy. */
 public final class InstrumentedDataSource extends DelegatingDataSource {
     private final String poolName;
-    private final CaptureSession capture;
+    private final Supplier<CaptureSession> sessionSupplier;
 
     public InstrumentedDataSource(DataSource delegate, String poolName, CaptureSession capture) {
+        this(delegate, poolName, () -> capture);
+    }
+
+    public InstrumentedDataSource(DataSource delegate, String poolName, CaptureController controller) {
+        this(delegate, poolName, Objects.requireNonNull(controller, "controller")::current);
+    }
+
+    public InstrumentedDataSource(DataSource delegate, String poolName, Supplier<CaptureSession> sessionSupplier) {
         super(delegate);
         this.poolName = poolName;
-        this.capture = capture;
+        this.sessionSupplier = Objects.requireNonNull(sessionSupplier, "sessionSupplier");
     }
 
     @Override
@@ -32,6 +42,10 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
     }
 
     private Connection acquire(ConnectionSupplier delegate) throws SQLException {
+        CaptureSession capture = sessionSupplier.get();
+        if (capture == null) {
+            return delegate.get();
+        }
         long attemptId = capture.id();
         CaptureSession.Observation call = capture.begin();
         if (call == null) {
@@ -42,22 +56,28 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
             raw = delegate.get();
         } catch (SQLException | RuntimeException | Error original) {
             long end = capture.now();
-            capture.record(call, end, "LEASE_ACQUIRE", Map.of(
-                    "poolName", poolName, "acquireAttemptId", attemptId, "outcome", "FAILURE"), original, 0);
+            capture.record(call, new LeaseAcquireEvent(
+                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                    "LEASE_ACQUIRE", call.start(), end, end - call.start(),
+                    call.threadId(), call.requestId(), call.transactionId(),
+                    poolName, attemptId, null, "FAILURE", null, null,
+                    CaptureSession.safeError(original)
+            ), 0);
             throw original;
         }
         long end = capture.now();
         long leaseId = capture.id();
         OptionalLong sessionId = ConnectorJSessionId.read(raw);
         Connection wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call);
-        Map<String, Object> attributes = new LinkedHashMap<>();
-        attributes.put("poolName", poolName);
-        attributes.put("acquireAttemptId", attemptId);
-        attributes.put("leaseId", leaseId);
-        attributes.put("outcome", "SUCCESS");
-        attributes.put("mysqlSessionStatus", sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE");
-        sessionId.ifPresent(id -> attributes.put("mysqlConnectionId", id));
-        capture.record(call, end, "LEASE_ACQUIRE", attributes, null, 1);
+        capture.record(call, new LeaseAcquireEvent(
+                ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                "LEASE_ACQUIRE", call.start(), end, end - call.start(),
+                call.threadId(), call.requestId(), call.transactionId(),
+                poolName, attemptId, leaseId, "SUCCESS",
+                sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
+                sessionId.isPresent() ? sessionId.getAsLong() : null,
+                null
+        ), 1);
         return wrapped;
     }
 

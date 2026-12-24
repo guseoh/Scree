@@ -45,7 +45,7 @@ class TestbedMysqlTest {
     @TempDir Path temp;
 
     @Test
-    void httpReadCommitRollbackAndDirectReadCorrelateOnTheServletThread() throws Exception {
+    void httpReadCommitRollbackAndDirectReadCorrelateWithNormalizedSql() throws Exception {
         HttpResponse<String> baseline;
         try (ConfigurableApplicationContext app = startApp(null)) {
             baseline = request(app, "/entries/1", null);
@@ -81,15 +81,74 @@ class TestbedMysqlTest {
         assertNotEquals(rollback.path("requestId"), direct.path("requestId"));
         List<JsonNode> directEvents = forRequest(events, direct);
         assertFalse(directEvents.stream().anyMatch(e -> e.has("transactionId") || e.has("acquiredTransactionId")));
-        one(directEvents, "JDBC_EXECUTE");
+        JsonNode directExec = one(directEvents, "JDBC_EXECUTE");
+        assertEquals(16, directExec.path("sqlFingerprint").asString().length());
+        assertEquals("SELECT", directExec.path("sqlKind").asString());
+        assertEquals("SELECT entry_value FROM entries WHERE id = ?", directExec.path("sqlTemplate").asString());
         one(directEvents, "LEASE_RELEASE");
+
+        JsonNode writeExec = one(forRequest(events, write), "JDBC_EXECUTE");
+        assertEquals("INSERT", writeExec.path("sqlKind").asString());
+        assertEquals("INSERT INTO entries (id, entry_value) VALUES (?, ?)", writeExec.path("sqlTemplate").asString());
 
         String json = Files.readString(file);
         for (String excluded : List.of("private-query", "private-committed-value", "private-rolled-back-value",
-                "private-authorization", "Testbed rollback", "/entries/20", "INSERT INTO", "SELECT entry_value")) {
+                "private-authorization", "Testbed rollback", "/entries/20")) {
             assertFalse(json.contains(excluded), excluded);
         }
         assertFalse(json.contains(MYSQL.getPassword()), "Capture contains the Testbed password");
+    }
+
+    @Test
+    void dynamicControlApiRunsMultipleCapturesWithoutRestart() throws Exception {
+        Path capturesDir = temp.resolve("dynamic-captures");
+        try (ConfigurableApplicationContext app = startDynamicApp(capturesDir)) {
+            HttpResponse<String> statusBefore = request(app, "/internal/scree/status", null);
+            assertEquals(200, statusBefore.statusCode());
+            assertEquals("IDLE", JSON.readTree(statusBefore.body()).path("state").asString());
+
+            // First capture: HASH_ONLY mode must suppress sqlTemplate while retaining fingerprint & kind
+            HttpResponse<String> start1 = postJson(app, "/internal/scree/captures/start",
+                    """
+                    {"label":"first-run","tags":["hash-only"],"sqlFingerprintMode":"HASH_ONLY"}
+                    """);
+            assertEquals(202, start1.statusCode());
+            JsonNode start1Body = JSON.readTree(start1.body());
+            Path events1 = Path.of(start1Body.path("eventsPath").asString());
+            assertEquals(200, request(app, "/direct/1", null).statusCode());
+
+            HttpResponse<String> stop1 = postJson(app, "/internal/scree/captures/stop", "");
+            assertEquals(200, stop1.statusCode());
+            JsonNode stop1Body = JSON.readTree(stop1.body());
+            assertEquals("COMPLETE", stop1Body.path("completeness").asString());
+            assertTrue(Files.exists(events1.resolveSibling("meta.json")));
+
+            List<JsonNode> firstEvents = completeEvents(events1);
+            JsonNode exec1 = one(firstEvents, "JDBC_EXECUTE");
+            assertEquals(16, exec1.path("sqlFingerprint").asString().length());
+            assertEquals("SELECT", exec1.path("sqlKind").asString());
+            assertFalse(exec1.has("sqlTemplate"));
+
+            // Second capture without restart: NORMALIZED mode records template
+            HttpResponse<String> start2 = postJson(app, "/internal/scree/captures/start",
+                    """
+                    {"label":"second-run","tags":["normalized"],"sqlFingerprintMode":"NORMALIZED"}
+                    """);
+            assertEquals(202, start2.statusCode());
+            JsonNode start2Body = JSON.readTree(start2.body());
+            assertNotEquals(start1Body.path("captureId"), start2Body.path("captureId"));
+            Path events2 = Path.of(start2Body.path("eventsPath").asString());
+            assertEquals(200, request(app, "/entries/1", null).statusCode());
+
+            HttpResponse<String> stop2 = postJson(app, "/internal/scree/captures/stop", "");
+            assertEquals(200, stop2.statusCode());
+            assertEquals("COMPLETE", JSON.readTree(stop2.body()).path("completeness").asString());
+
+            List<JsonNode> secondEvents = completeEvents(events2);
+            JsonNode exec2 = one(secondEvents, "JDBC_EXECUTE");
+            assertEquals(exec1.path("sqlFingerprint"), exec2.path("sqlFingerprint"));
+            assertEquals("SELECT entry_value FROM entries WHERE id = ?", exec2.path("sqlTemplate").asString());
+        }
     }
 
     @Test
@@ -244,6 +303,17 @@ class TestbedMysqlTest {
         return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
     }
 
+    private static ConfigurableApplicationContext startDynamicApp(Path capturesDir) {
+        List<String> properties = List.of(
+                "server.port=0", "server.address=127.0.0.1", "server.tomcat.threads.max=1",
+                "server.tomcat.threads.min-spare=1", "spring.main.banner-mode=off", "spring.sql.init.mode=always",
+                "spring.datasource.url=" + MYSQL.getJdbcUrl(), "spring.datasource.username=" + MYSQL.getUsername(),
+                "spring.datasource.password=" + MYSQL.getPassword(),
+                "scree.control.enabled=true",
+                "scree.captures.dir=" + capturesDir);
+        return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
+    }
+
     private static HttpResponse<String> request(ConfigurableApplicationContext app, String route, String body)
             throws IOException, InterruptedException {
         String port = app.getEnvironment().getRequiredProperty("local.server.port");
@@ -253,6 +323,17 @@ class TestbedMysqlTest {
             request.header("Content-Type", "text/plain").POST(HttpRequest.BodyPublishers.ofString(body));
         }
         return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> postJson(ConfigurableApplicationContext app, String route, String json)
+            throws IOException, InterruptedException {
+        String port = app.getEnvironment().getRequiredProperty("local.server.port");
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + route))
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private static HikariDataSource createPool() {
@@ -295,7 +376,7 @@ class TestbedMysqlTest {
         assertEquals(events.size(), events.stream().map(e -> e.path("eventId")).distinct().count());
         for (JsonNode event : events) {
             assertEquals(start.path("captureId"), event.path("captureId"));
-            assertEquals(1, event.path("schemaVersion").asInt());
+            assertEquals(2, event.path("schemaVersion").asInt());
             long begin = event.path("startOffsetNanos").asLong();
             long finish = event.path("endOffsetNanos").asLong();
             assertTrue(begin >= 0 && finish >= begin);

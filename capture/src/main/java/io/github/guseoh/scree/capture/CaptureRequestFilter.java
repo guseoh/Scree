@@ -1,5 +1,7 @@
 package io.github.guseoh.scree.capture;
 
+import io.github.guseoh.scree.core.event.HttpRequestEvent;
+import io.github.guseoh.scree.core.event.ScreeEvent;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,22 +10,56 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
 
 import java.io.IOException;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public final class CaptureRequestFilter extends OncePerRequestFilter {
     private static final Set<String> METHODS = Set.of(
             "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT");
-    private final CaptureSession capture;
+    private final Supplier<CaptureSession> sessionSupplier;
+    private final String excludedPrefix;
 
     public CaptureRequestFilter(CaptureSession capture) {
-        this.capture = capture;
+        this(() -> capture, CaptureControlFilter.DEFAULT_BASE_PATH);
+    }
+
+    public CaptureRequestFilter(CaptureController controller) {
+        this(Objects.requireNonNull(controller, "controller")::current, CaptureControlFilter.DEFAULT_BASE_PATH);
+    }
+
+    public CaptureRequestFilter(CaptureController controller, String excludedPrefix) {
+        this(Objects.requireNonNull(controller, "controller")::current, excludedPrefix);
+    }
+
+    public CaptureRequestFilter(Supplier<CaptureSession> sessionSupplier) {
+        this(sessionSupplier, CaptureControlFilter.DEFAULT_BASE_PATH);
+    }
+
+    public CaptureRequestFilter(Supplier<CaptureSession> sessionSupplier, String excludedPrefix) {
+        this.sessionSupplier = Objects.requireNonNull(sessionSupplier, "sessionSupplier");
+        if (excludedPrefix == null || excludedPrefix.isBlank()) {
+            this.excludedPrefix = CaptureControlFilter.DEFAULT_BASE_PATH;
+        } else {
+            String trimmed = excludedPrefix.trim();
+            this.excludedPrefix = trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+        }
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return path != null && (path.equals(excludedPrefix) || path.startsWith(excludedPrefix + "/"));
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        CaptureSession capture = sessionSupplier.get();
+        if (capture == null) {
+            chain.doFilter(request, response);
+            return;
+        }
         CaptureContext.State previous = capture.context.enterRequest(capture.id());
         CaptureSession.Observation call = capture.begin();
         Throwable failure = null;
@@ -36,16 +72,20 @@ public final class CaptureRequestFilter extends OncePerRequestFilter {
             capture.context.leaveRequest(previous);
             if (call != null) {
                 long end = capture.now();
-                Map<String, Object> attributes = new LinkedHashMap<>();
                 String method = request.getMethod();
-                attributes.put("httpMethod", METHODS.contains(method) ? method : "OTHER");
                 Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-                if (pattern instanceof String route) {
-                    attributes.put("route", route);
-                }
-                attributes.put("httpStatus", response.getStatus());
-                attributes.put("outcome", failure == null && response.getStatus() < 400 ? "SUCCESS" : "FAILURE");
-                capture.record(call, end, "HTTP_REQUEST", attributes, failure, 0);
+                String route = pattern instanceof String matched ? matched : null;
+                int status = response.getStatus();
+                capture.record(call, new HttpRequestEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                        "HTTP_REQUEST", call.start(), end, end - call.start(),
+                        call.threadId(), call.requestId(), call.transactionId(),
+                        METHODS.contains(method) ? method : "OTHER",
+                        route,
+                        status,
+                        failure == null && status < 400 ? "SUCCESS" : "FAILURE",
+                        CaptureSession.safeError(failure)
+                ), 0);
             }
         }
     }

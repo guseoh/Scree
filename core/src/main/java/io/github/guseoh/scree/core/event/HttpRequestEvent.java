@@ -1,0 +1,19 @@
+package io.github.guseoh.scree.core.event;
+
+public record HttpRequestEvent(
+        int schemaVersion,
+        String captureId,
+        long eventId,
+        String type,
+        long startOffsetNanos,
+        long endOffsetNanos,
+        long durationNanos,
+        long jvmThreadId,
+        Long requestId,
+        Long transactionId,
+        String httpMethod,
+        String route,
+        int httpStatus,
+        String outcome,
+        SafeError error
+) implements ScreeEvent {}
