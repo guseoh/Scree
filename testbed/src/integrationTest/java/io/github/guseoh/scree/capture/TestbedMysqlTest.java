@@ -1,0 +1,366 @@
+package io.github.guseoh.scree.capture;
+
+import com.mysql.cj.jdbc.JdbcConnection;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.guseoh.scree.testbed.TestbedApplication;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.*;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.OptionalLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@Testcontainers
+class TestbedMysqlTest {
+    @Container
+    private static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4.9")
+            .withDatabaseName("scree")
+            .withUsername("scree")
+            .withPassword("local-db-password-canary")
+            .withEnv("MYSQL_ROOT_HOST", "%")
+            .withCommand("--performance-schema=ON", "--performance-schema-instrument=wait/io/socket/%=ON",
+                    "--general-log=ON", "--log-output=TABLE");
+    private static final Duration DRAIN = Duration.ofSeconds(5);
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+    @TempDir Path temp;
+
+    @Test
+    void httpReadCommitRollbackAndDirectReadCorrelateOnTheServletThread() throws Exception {
+        HttpResponse<String> baseline;
+        try (ConfigurableApplicationContext app = startApp(null)) {
+            baseline = request(app, "/entries/1", null);
+            assertEquals(200, baseline.statusCode());
+            assertNull(app.getBeanProvider(CaptureSession.class).getIfAvailable());
+        }
+
+        Path file = temp.resolve("http.jsonl");
+        try (ConfigurableApplicationContext app = startApp(file)) {
+            HttpResponse<String> enabled = request(app, "/entries/1?discard=private-query", null);
+            assertEquals(baseline.statusCode(), enabled.statusCode());
+            assertEquals(baseline.body(), enabled.body());
+            assertEquals(200, request(app, "/entries/20", "private-committed-value").statusCode());
+            assertEquals(409, request(app, "/rollback/21", "private-rolled-back-value").statusCode());
+            assertEquals("private-committed-value", request(app, "/direct/20", null).body());
+            try (Connection observer = applicationConnection()) {
+                assertEquals(1, queryLong(observer, "SELECT COUNT(*) FROM entries WHERE id = 20"));
+                assertEquals(0, queryLong(observer, "SELECT COUNT(*) FROM entries WHERE id = 21"));
+            }
+        }
+        List<JsonNode> events = completeEvents(file);
+        JsonNode read = requestEvent(events, "GET", "/entries/{id}");
+        JsonNode write = requestEvent(events, "POST", "/entries/{id}");
+        JsonNode rollback = requestEvent(events, "POST", "/rollback/{id}");
+        JsonNode direct = requestEvent(events, "GET", "/direct/{id}");
+        assertTransaction(events, read, "COMMIT");
+        assertTransaction(events, write, "COMMIT");
+        assertTransaction(events, rollback, "ROLLBACK");
+        assertEquals(409, rollback.path("httpStatus").asInt());
+        assertEquals("FAILURE", rollback.path("outcome").asString());
+
+        assertEquals(rollback.path("jvmThreadId"), direct.path("jvmThreadId"));
+        assertNotEquals(rollback.path("requestId"), direct.path("requestId"));
+        List<JsonNode> directEvents = forRequest(events, direct);
+        assertFalse(directEvents.stream().anyMatch(e -> e.has("transactionId") || e.has("acquiredTransactionId")));
+        one(directEvents, "JDBC_EXECUTE");
+        one(directEvents, "LEASE_RELEASE");
+
+        String json = Files.readString(file);
+        for (String excluded : List.of("private-query", "private-committed-value", "private-rolled-back-value",
+                "private-authorization", "Testbed rollback", "/entries/20", "INSERT INTO", "SELECT entry_value")) {
+            assertFalse(json.contains(excluded), excluded);
+        }
+        assertFalse(json.contains(MYSQL.getPassword()), "Capture contains the Testbed password");
+    }
+
+    @Test
+    void failedBeginAndNextRequestOnTheSameThreadHaveSeparateContexts() throws Exception {
+        Path file = temp.resolve("failed-begin.jsonl");
+        try (ConfigurableApplicationContext app = startApp(file)) {
+            HikariDataSource pool = app.getBean(HikariDataSource.class);
+            try (Connection held = pool.getConnection()) {
+                assertEquals(500, request(app, "/entries/1", null).statusCode());
+            }
+            assertEquals(200, request(app, "/direct/1", null).statusCode());
+        }
+
+        List<JsonNode> events = completeEvents(file);
+        JsonNode failed = requestEvent(events, "GET", "/entries/{id}");
+        JsonNode next = requestEvent(events, "GET", "/direct/{id}");
+        assertEquals(failed.path("jvmThreadId"), next.path("jvmThreadId"));
+        assertNotEquals(failed.path("requestId"), next.path("requestId"));
+        List<JsonNode> failedEvents = forRequest(events, failed);
+        JsonNode before = phase(failedEvents, "BEFORE_BEGIN");
+        JsonNode acquisition = one(failedEvents, "LEASE_ACQUIRE");
+        JsonNode after = phase(failedEvents, "AFTER_BEGIN");
+        assertEquals(before.path("transactionId"), after.path("transactionId"));
+        assertEquals(before.path("transactionId"), acquisition.path("transactionId"));
+        assertEquals("FAILURE", after.path("outcome").asString());
+        assertEquals("FAILURE", acquisition.path("outcome").asString());
+        assertFalse(acquisition.has("leaseId"));
+        assertOrder(before, acquisition, after);
+        assertFalse(forRequest(events, next).stream().anyMatch(e -> e.has("transactionId")));
+    }
+
+    @Test
+    void poolReuseTimeoutAndWrapperSemanticsUseRealConnections() throws Exception {
+        Path file = temp.resolve("leases.jsonl");
+        try (Connection setup = applicationConnection(); Statement statement = setup.createStatement()) {
+            statement.execute("CREATE PROCEDURE scree_echo() SELECT 1");
+        }
+        long firstSession;
+        long secondSession;
+        try (HikariDataSource pool = createPool();
+             CaptureSession capture = CaptureSession.open(file, 512, DRAIN)) {
+            InstrumentedDataSource dataSource = new InstrumentedDataSource(pool, pool.getPoolName(), capture);
+            assertEquals(pool.isWrapperFor(HikariDataSource.class), dataSource.isWrapperFor(HikariDataSource.class));
+            assertSame(pool, dataSource.unwrap(HikariDataSource.class));
+            Connection first = dataSource.getConnection();
+            try (first; Statement statement = first.createStatement()) {
+                firstSession = queryLong(first, "SELECT CONNECTION_ID()");
+                assertSame(first, statement.getConnection());
+                assertSame(first, first.unwrap(Connection.class));
+                assertTrue(first.isWrapperFor(JdbcConnection.class));
+                assertEquals(firstSession, first.unwrap(JdbcConnection.class).getId());
+                statement.addBatch("SET @scree_batch = 1");
+                assertEquals(1, statement.executeBatch().length);
+                assertThrows(SQLTransientConnectionException.class, dataSource::getConnection);
+            }
+            first.close();
+            try (Connection second = dataSource.getConnection();
+                 PreparedStatement statement = second.prepareStatement("SELECT CONNECTION_ID()")) {
+                assertSame(second, statement.getConnection());
+                try (ResultSet result = statement.executeQuery()) {
+                    assertTrue(result.next());
+                    secondSession = result.getLong(1);
+                }
+                try (CallableStatement call = second.prepareCall("{call scree_echo()}");
+                     ResultSet result = call.executeQuery()) {
+                    assertSame(second, call.getConnection());
+                    assertTrue(result.next());
+                    assertEquals(1, result.getLong(1));
+                }
+            }
+            SQLException poolFailure = assertThrows(SQLException.class,
+                    () -> pool.getConnection(MYSQL.getUsername(), MYSQL.getPassword()));
+            SQLException wrappedFailure = assertThrows(SQLException.class,
+                    () -> dataSource.getConnection(MYSQL.getUsername(), MYSQL.getPassword()));
+            assertEquals(poolFailure.getClass(), wrappedFailure.getClass());
+            assertEquals(poolFailure.getSQLState(), wrappedFailure.getSQLState());
+            assertEquals(0, pool.getHikariPoolMXBean().getActiveConnections());
+        }
+        assertEquals(firstSession, secondSession);
+        List<JsonNode> events = completeEvents(file);
+        List<JsonNode> acquisitions = ofType(events, "LEASE_ACQUIRE");
+        assertEquals(4, acquisitions.size());
+        JsonNode first = acquisitions.get(0);
+        JsonNode timeout = acquisitions.get(1);
+        JsonNode second = acquisitions.get(2);
+        assertNotEquals(first.path("leaseId"), second.path("leaseId"));
+        assertEquals(firstSession, first.path("mysqlConnectionId").asLong());
+        assertEquals(secondSession, second.path("mysqlConnectionId").asLong());
+        assertEquals("AVAILABLE", first.path("mysqlSessionStatus").asString());
+        assertEquals("FAILURE", timeout.path("outcome").asString());
+        assertFalse(timeout.has("leaseId"));
+        assertNotEquals(first.path("acquireAttemptId"), timeout.path("acquireAttemptId"));
+        assertTrue(timeout.path("durationNanos").asLong() >= Duration.ofMillis(250).toNanos());
+        assertFalse(acquisitions.getLast().has("leaseId"));
+        assertEquals(4, ofType(events, "JDBC_EXECUTE").size());
+        List<JsonNode> releases = ofType(events, "LEASE_RELEASE");
+        assertEquals(2, releases.size());
+        assertEquals(first.path("leaseId"), releases.getFirst().path("leaseId"));
+        assertEquals(second.path("leaseId"), releases.getLast().path("leaseId"));
+        assertOrder(first, timeout, releases.getFirst(), second, releases.getLast());
+    }
+
+    @Test
+    void connectorSessionIdDoesNotSendSqlOrProtocolTrafficOnTheHeldLease() throws SQLException {
+        try (HikariDataSource pool = createPool();
+             Connection held = pool.getConnection();
+             Connection observer = DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", MYSQL.getPassword())) {
+            assertTrue(MYSQL.getDockerImageName().contains("8.4.9"));
+            long expected = queryLong(held, "SELECT CONNECTION_ID()");
+            ServerTraffic before = traffic(observer, expected);
+            assertEquals(OptionalLong.of(expected), ConnectorJSessionId.read(held));
+            assertEquals(OptionalLong.of(expected), ConnectorJSessionId.read(held));
+            ServerTraffic after = traffic(observer, expected);
+            assertEquals(before, after);
+
+            assertEquals(1, queryLong(held, "SELECT 1"));
+            ServerTraffic positiveControl = traffic(observer, expected);
+            assertTrue(positiveControl.loggedCommands() > after.loggedCommands());
+            assertTrue(positiveControl.bytesRead() > after.bytesRead());
+            assertTrue(positiveControl.bytesWritten() > after.bytesWritten());
+            assertTrue(queryString(observer, "SELECT VERSION()").startsWith("8.4.9"));
+        }
+    }
+
+    private static ServerTraffic traffic(Connection observer, long id) throws SQLException {
+        long commands = queryLong(observer, "SELECT COUNT(*) FROM mysql.general_log WHERE thread_id = " + id);
+        String sql = """
+                SELECT s.SUM_NUMBER_OF_BYTES_READ, s.SUM_NUMBER_OF_BYTES_WRITE
+                FROM performance_schema.socket_summary_by_instance s
+                JOIN performance_schema.socket_instances i USING (OBJECT_INSTANCE_BEGIN)
+                JOIN performance_schema.threads t USING (THREAD_ID)
+                WHERE i.EVENT_NAME = 'wait/io/socket/sql/client_connection' AND t.PROCESSLIST_ID = ?
+                """;
+        try (PreparedStatement statement = observer.prepareStatement(sql)) {
+            statement.setLong(1, id);
+            try (ResultSet result = statement.executeQuery()) {
+                assertTrue(result.next(), "server socket must be instrumented for the held MySQL session");
+                return new ServerTraffic(commands, result.getLong(1), result.getLong(2));
+            }
+        }
+    }
+
+    private static ConfigurableApplicationContext startApp(Path capturePath) {
+        List<String> properties = new ArrayList<>(List.of(
+                "server.port=0", "server.address=127.0.0.1", "server.tomcat.threads.max=1",
+                "server.tomcat.threads.min-spare=1", "spring.main.banner-mode=off", "spring.sql.init.mode=always",
+                "spring.datasource.url=" + MYSQL.getJdbcUrl(), "spring.datasource.username=" + MYSQL.getUsername(),
+                "spring.datasource.password=" + MYSQL.getPassword()));
+        if (capturePath != null) {
+            properties.add("scree.capture.path=" + capturePath);
+        }
+        return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
+    }
+
+    private static HttpResponse<String> request(ConfigurableApplicationContext app, String route, String body)
+            throws IOException, InterruptedException {
+        String port = app.getEnvironment().getRequiredProperty("local.server.port");
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + route))
+                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer private-authorization");
+        if (body != null) {
+            request.header("Content-Type", "text/plain").POST(HttpRequest.BodyPublishers.ofString(body));
+        }
+        return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HikariDataSource createPool() {
+        HikariConfig config = new HikariConfig();
+        config.setPoolName("scree-reuse");
+        config.setJdbcUrl(MYSQL.getJdbcUrl());
+        config.setUsername(MYSQL.getUsername());
+        config.setPassword(MYSQL.getPassword());
+        config.setMaximumPoolSize(1);
+        config.setConnectionTimeout(300);
+        return new HikariDataSource(config);
+    }
+
+    private static Connection applicationConnection() throws SQLException {
+        return DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+    }
+
+    private static long queryLong(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
+            assertTrue(result.next());
+            return result.getLong(1);
+        }
+    }
+
+    private static String queryString(Connection connection, String sql) throws SQLException {
+        try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
+            assertTrue(result.next());
+            return result.getString(1);
+        }
+    }
+
+    private static List<JsonNode> completeEvents(Path file) throws IOException {
+        List<JsonNode> events = Files.readAllLines(file).stream().map(JSON::readTree).toList();
+        JsonNode start = events.getFirst();
+        JsonNode end = events.getLast();
+        assertEquals("CAPTURE_START", start.path("type").asString());
+        assertEquals("CAPTURE_END", end.path("type").asString());
+        assertEquals("COMPLETE", end.path("status").asString());
+        assertEquals(events.size() - 2, end.path("written").asInt());
+        assertEquals(events.size(), events.stream().map(e -> e.path("eventId")).distinct().count());
+        for (JsonNode event : events) {
+            assertEquals(start.path("captureId"), event.path("captureId"));
+            assertEquals(1, event.path("schemaVersion").asInt());
+            long begin = event.path("startOffsetNanos").asLong();
+            long finish = event.path("endOffsetNanos").asLong();
+            assertTrue(begin >= 0 && finish >= begin);
+            assertEquals(finish - begin, event.path("durationNanos").asLong());
+        }
+        return events;
+    }
+
+    private static void assertTransaction(List<JsonNode> events, JsonNode request, String terminal) {
+        List<JsonNode> scoped = forRequest(events, request);
+        JsonNode beforeBegin = phase(scoped, "BEFORE_BEGIN");
+        JsonNode acquired = one(scoped, "LEASE_ACQUIRE");
+        JsonNode afterBegin = phase(scoped, "AFTER_BEGIN");
+        JsonNode executed = one(scoped, "JDBC_EXECUTE");
+        JsonNode beforeEnd = phase(scoped, "BEFORE_" + terminal);
+        JsonNode jdbcEnd = one(scoped, "JDBC_" + terminal);
+        JsonNode afterEnd = phase(scoped, "AFTER_" + terminal);
+        JsonNode released = one(scoped, "LEASE_RELEASE");
+        assertOrder(beforeBegin, acquired, afterBegin, executed, beforeEnd, jdbcEnd, afterEnd, released);
+        assertTrue(request.path("startOffsetNanos").asLong() <= beforeBegin.path("startOffsetNanos").asLong());
+        assertTrue(released.path("endOffsetNanos").asLong() <= request.path("endOffsetNanos").asLong());
+        for (JsonNode event : List.of(acquired, afterBegin, executed, beforeEnd, jdbcEnd, afterEnd)) {
+            assertEquals(beforeBegin.path("transactionId"), event.path("transactionId"));
+        }
+        for (JsonNode event : List.of(executed, jdbcEnd, released)) {
+            assertEquals(acquired.path("leaseId"), event.path("leaseId"));
+        }
+        assertEquals(beforeBegin.path("transactionId"), released.path("acquiredTransactionId"));
+        assertEquals(request.path("requestId"), released.path("acquiredRequestId"));
+        assertFalse(released.has("transactionId"));
+    }
+
+    private static void assertOrder(JsonNode... events) {
+        for (int i = 1; i < events.length; i++) {
+            JsonNode previous = events[i - 1];
+            JsonNode next = events[i];
+            assertTrue(previous.path("endOffsetNanos").asLong() <= next.path("startOffsetNanos").asLong(),
+                    () -> previous.path("type") + " should precede " + next.path("type"));
+        }
+    }
+
+    private static List<JsonNode> forRequest(List<JsonNode> events, JsonNode request) {
+        return events.stream().filter(e -> request.path("requestId").equals(e.path("requestId"))).toList();
+    }
+
+    private static JsonNode requestEvent(List<JsonNode> events, String method, String route) {
+        return ofType(events, "HTTP_REQUEST").stream()
+                .filter(e -> method.equals(e.path("httpMethod").asString()) && route.equals(e.path("route").asString()))
+                .findFirst().orElseThrow();
+    }
+
+    private static JsonNode phase(List<JsonNode> events, String phase) {
+        return ofType(events, "TX_BOUNDARY").stream().filter(e -> phase.equals(e.path("phase").asString()))
+                .findFirst().orElseThrow();
+    }
+
+    private static List<JsonNode> ofType(List<JsonNode> events, String type) {
+        return events.stream().filter(e -> type.equals(e.path("type").asString())).toList();
+    }
+
+    private static JsonNode one(List<JsonNode> events, String type) {
+        List<JsonNode> found = ofType(events, type);
+        assertEquals(1, found.size(), type);
+        return found.getFirst();
+    }
+
+    private record ServerTraffic(long loggedCommands, long bytesRead, long bytesWritten) {}
+}

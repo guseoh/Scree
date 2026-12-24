@@ -20,3 +20,13 @@ def verifyJavaToolchain = tasks.register('verifyJavaToolchain') {
 tasks.named('check') {
     dependsOn(verifyJavaToolchain)
 }
+
+subprojects {
+    ext.springBootBom = 'org.springframework.boot:spring-boot-dependencies:4.1.0'
+    repositories {
+        mavenCentral()
+    }
+    plugins.withId('java') {
+        java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+    }
+}

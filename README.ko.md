@@ -19,7 +19,7 @@
 
 Scree는 Spring과 MySQL을 위한 경량 JDBC 커넥션 프로파일러다. 로컬 부하 테스트에서 짧게 수집한 이벤트를 분석해 개별 커넥션 대여 구간과 HTTP 요청, 트랜잭션, JDBC 호출 및 관측된 데이터베이스 락 경합을 연결하는 것을 목표로 개발 중이다.
 
-> **초기 개발 단계.** 프로젝트 기반은 구축했으며 캡처, 분석 및 시각화 기능은 개발 예정이다. 아직 애플리케이션에 부착하거나 운영 환경에서 사용할 수 없다.
+> **초기 개발 단계.** 저장소의 Spring Boot·HikariCP·MySQL 8.4 Testbed에서 JDBC Lease 캡처를 검증했다.
 
 ## 왜 Scree인가?
 
@@ -27,41 +27,36 @@ Scree는 Spring과 MySQL을 위한 경량 JDBC 커넥션 프로파일러다. 로
 
 Scree는 별도 모니터링 서버나 도메인 코드 곳곳의 진단 계측 없이 이 질문에 답할 수 있는 도구를 지향한다. 개발 동기는 PawCycle Commerce의 실제 부하 테스트 분석 과정에서 비롯됐다. [커넥션 풀 포화](https://github.com/guseoh/pawcycle-commerce/issues/314), [Checkout 응답 지연](https://github.com/guseoh/pawcycle-commerce/issues/333), [InnoDB 락 관측](https://github.com/guseoh/pawcycle-commerce/pull/104)을 참고할 수 있다.
 
-## 주요 기능 (개발 예정)
+## 현재 수집하는 데이터
 
-- **커넥션 추적.** 획득 시도와 성공한 Lease를 HTTP 요청 및 Spring 트랜잭션에 연결한다.
-- **점유 시간 분석.** JDBC 실행, 커밋, 롤백 및 기타 관측된 작업과 귀속되지 않은 시간을 중복 없이 구분한다.
-- **락 관계 분석.** 폴링에서 관측한 MySQL blocker/waiter 관계를 물리 세션과 개별 Lease에 근거가 있는 경우 연결한다.
-- **로컬 분석.** 별도 저장 서비스 없이 짧은 JSONL 캡처를 CLI 보고서와 Perfetto 타임라인으로 분석한다.
+- **커넥션 대여.** 획득 시도, 타임아웃, 반납을 동기 HTTP 요청 및 Spring JDBC 트랜잭션에 연결한다.
+- **JDBC 호출.** 실행, 커밋, 롤백의 경과 시간과 확인 가능한 물리 MySQL 세션 ID를 기록한다.
+- **로컬 JSONL.** 짧은 캡처를 파일로 저장하고 드롭과 불완전한 Lease를 표시한다. 기본 캡처는 SQL 원문, 바인딩 값, 요청 본문을 제외한다.
 
 ## 동작 방식
 
-수집은 애플리케이션 내부에서, 분석은 오프라인에서 수행하는 구조를 목표로 한다.
+현재 Testbed는 동기 HTTP, Spring 트랜잭션, JDBC 이벤트를 하나의 로컬 캡처로 연결한다.
 
 ```text
-Spring application                     MySQL 8.4
-        │                                   │
-   JDBC capture                      Lock observations
-        │                                   │
-        └──────────── JSONL ────────────────┘
-                         │
-                   Scree analyzer
-                         │
-                  CLI / Perfetto
+HTTP 요청 → Spring JDBC 트랜잭션 → JDBC 호출 → HikariCP → MySQL 8.4
+    │                │                 │
+    └────────────────┴──── Scree 캡처 ─┘
+                               │
+                             JSONL
 ```
 
-HikariCP 바로 위의 JDBC API 경계를 측정하며 풀 내부의 정확한 대여·반납 시점과 동일하다고 가정하지 않는다. JDBC 경과 시간에는 클라이언트와 네트워크 비용이 포함되고, 폴링으로 관측한 락 관계는 정확한 락 지속 시간을 뜻하지 않는다. 누락되거나 모호한 증거는 해당 상태로 표시한다.
+HikariCP 바로 위의 JDBC API 경계를 측정한다. JDBC 경과 시간에는 클라이언트와 네트워크 비용이 포함된다. HikariCP가 연결을 재사용하면 여러 Lease에서 같은 물리 세션 ID가 나타날 수 있다.
 
 초기 대상은 로컬 또는 격리된 테스트 환경의 동기식 Spring Boot 애플리케이션, 하나의 주요 HikariCP DataSource 및 MySQL 8.4다.
 
 ## 개발 상태
 
-[초기 기반 CI](https://github.com/guseoh/Scree/actions/runs/48748365320)는 Linux와 Windows에서 통과했다. 이 검증은 빌드 기반과 Java Toolchain에 한정되며 실제 프로파일러 검증을 의미하지 않는다.
+[Slice 1 검증 결과](results/slice-01.md)에서 실제 커넥션 재사용, 획득 타임아웃, HTTP 요청 연결, MySQL 데이터와 대조한 트랜잭션 결과를 확인할 수 있다.
 
 | 영역 | 상태 |
 | --- | --- |
 | 빌드 기반 및 개발 하네스 | 검증 완료 |
-| JDBC Lease 캡처 | 다음 작업 |
+| JDBC Lease 캡처 | Testbed 검증 완료 |
 | 시간 구간 분해 및 락 관계 분석 | 개발 예정 |
 | CLI, Perfetto 및 부하 테스트 실험 | 개발 예정 |
 
@@ -69,7 +64,7 @@ HikariCP 바로 위의 JDBC API 경계를 측정하며 풀 내부의 정확한 �
 
 ## 소스 빌드
 
-JDK 25가 필요하며 Gradle Wrapper를 사용한다. 현재 빌드는 프로젝트 기반을 검증하기 위한 것으로 실행 가능한 프로파일러를 제공하지 않는다.
+JDK 25가 필요하며 Gradle Wrapper를 사용한다.
 
 ```sh
 git clone https://github.com/guseoh/Scree.git
@@ -77,7 +72,7 @@ cd Scree
 sh ./gradlew --no-daemon build
 ```
 
-Windows에서는 `.\gradlew.bat --no-daemon build`를 실행한다.
+Windows에서는 `.\gradlew.bat --no-daemon build`를 실행한다. Docker가 실행 중인 환경에서 `sh ./gradlew :testbed:integrationTest`로 임시 MySQL 8.4.9 컨테이너에서 캡처를 재현할 수 있다. [Testbed 가이드](docs/learning/01-lease-capture.md#직접-확인하기)에서는 로컬 JSONL을 직접 확인하는 방법을 설명한다.
 
 ## 문서
 

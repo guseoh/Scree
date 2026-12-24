@@ -35,3 +35,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\gradlew.bat --no-daemon build
+      - name: Verify against MySQL 8.4
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sh ./gradlew --no-daemon :testbed:integrationTest
