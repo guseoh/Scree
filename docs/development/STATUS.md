@@ -1,19 +1,29 @@
 # 개발 상태
 
-**현재** Slice 1 · Connection Lease Capture
+**현재** Phase 0 · 전체 설계 확정 완료 (PR #2 Slice 1 기반 `main` 병합 완료 · Phase 1 고도화 착수 대기)
 
-| Slice | 개발 | 검증 | 사용자 학습 |
-| --- | --- | --- | --- |
-| [0 · Engineering Harness](slices/00-harness.md) | VERIFIED | PASSED · 로컬 기반 및 원격 CI | LEARNING_PENDING |
-| [1 · Connection Lease Capture](slices/01-lease-capture.md) | VERIFIED | PASSED · 로컬 단위 및 실제 MySQL 통합 | LEARNING_PENDING |
+| Phase | 목표 | 개발 | 검증 | 해설 글 (`docs/guides/`) |
+| --- | --- | --- | --- | --- |
+| **Phase 0 · 전체 설계 확정** | 아키텍처·ERD/SQLite DDL·API/WS·UI 최종 확정 및 ADR 0003/0004 | VERIFIED | PASSED · 기반 빌드/CI 및 설계 정합성 검토 | [phase-00-architecture-and-design.md](../guides/phase-00-architecture-and-design.md) |
+| **Phase 1 · Capture 코어 & 실시간 제어** | 기존 [Slice 1](slices/01-lease-capture.md) 기반 위에 `scree-core` + Lock-Free Hot Path + SQL Fingerprint + Start/Stop + 배치 flush 고도화 | IN_PROGRESS (초기 Slice 1은 PR #2로 병합 완료) | PASSED (초기 Slice 1 단위·MySQL 통합) · 고도화분 NOT_RUN | `phase-01-jdbc-capture-and-lockfree.md` |
+| **Phase 2 · Ingest · SQLite WAL · Analyzer** | `JsonlTailIngester`, SQLite WAL 스키마/인덱스, 배타적 시간 분해, SQL/N+1, Compare | TODO | NOT_RUN | `phase-02-storage-and-attribution.md` |
+| **Phase 3 · MySQL 락 폴링 & 상관관계** | Performance Schema 폴러, Blocker/Waiter ↔ Lease 매핑 | TODO | NOT_RUN | `phase-03-mysql-lock-correlation.md` |
+| **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | TODO | NOT_RUN | `phase-04-realtime-streaming-and-ui.md` |
+| **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | TODO | NOT_RUN | `phase-05-spring-starter-and-osiv.md` |
+| **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | TODO | NOT_RUN | `phase-06-experiments-and-benchmark.md` |
 
-개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다. 사용자 학습 상태는 `LEARNING_PENDING`, `LEARNING_IN_PROGRESS`, `LEARNING_COMPLETED`를 사용한다.
+개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다.
 
 ## 기준과 결정
 
-- Phase 0의 최초 로컬 검증 기준은 커밋 전 작업 트리였다. 원격 기준 커밋은 [`abe91cc72c0ee9f27c27e9a233dbc13c409f7143`](https://github.com/guseoh/Scree/commit/abe91cc72c0ee9f27c27e9a233dbc13c409f7143)이며 2026-12-11 GitHub Actions의 Linux·Windows 빌드 및 Wrapper 검증 성공을 확인했다. 초기 확인 시 GitHub 저장소는 공개 상태이며 기본 브랜치 설정은 `main`이었다. 연결 계정의 쓰기 권한, 빈 저장소 응답과 PR 조회 결과 0건을 확인했다.
-- [ADR 0001](../decisions/0001-baseline-stack.md)은 JDK 25, Gradle 9.5.1, Slice 1 Testbed의 Spring Boot 4.1.0 기준과 JDBC 래퍼 선택 근거를 기록한다.
-- Slice 1에서 확인한 원격 기준은 `origin/main`의 `84a780f`다. [ADR 0002](../decisions/0002-lease-observation.md)에 래퍼, 세션 ID와 Writer 종료 결정을 기록했다.
+- `main` 기준 커밋은 PR #2 병합 커밋 [`4fb099f`](https://github.com/guseoh/Scree/commit/4fb099f)다.
+- [ADR 0001](../decisions/0001-baseline-stack.md)은 JDK 25, Gradle 9.5.1, Spring Boot 4.1.0 기준과 직접 JDBC 래퍼 선택 근거를 기록한다.
+- [ADR 0002](../decisions/0002-lease-observation.md)는 Slice 1 JDBC Lease 관측, 무왕복 `JdbcConnection.getId()` 조회, 캡처 종료 결정을 기록한다.
+- [ADR 0003](../decisions/0003-expanded-mvp-web-ui.md)은 로컬 독립 실행형 웹 UI(`scree-server` + React/TypeScript/Vite `scree-ui`)와 확대 MVP 6대 기능 채택 근거를 기록한다.
+- [ADR 0004](../decisions/0004-realtime-streaming-and-sqlite-wal.md)는 `scree-server` 단독 소유 **내장 SQLite (WAL 모드)**와 **2단계 실시간 스트리밍(`events.jsonl` 배치 flush → 실시간 Tail → SQLite 배치 적재 + 250~500ms WebSocket `LIVE_TICK`)** 채택 근거를 기록한다.
+- Phase 0 상세 설계 정본: [시스템 설계](../design/system-design.md), [ERD 및 데이터 모델](../design/erd-and-data-model.md), [API 및 WS 계약](../design/api-contract.md), [웹 UI/UX 설계](../design/ui-ux-design.md).
+- Phase 0 완결 해설 글: [phase-00-architecture-and-design.md](../guides/phase-00-architecture-and-design.md).
+- 작업 방식은 [AGENTS.md](../../AGENTS.md)에 따라 **Phase별 설계 확정 → 구현·실측 → 완결된 설명 글 작성** 순으로 진행한다.
 - 초기 브랜드는 조정 가능한 시안이다. 라이선스 선택은 사용자 결정 대기다.
 
 ## 검증 근거
@@ -22,15 +32,17 @@
 | --- | --- | --- |
 | Windows PowerShell Wrapper | PASSED | `Get-FileHash -Algorithm SHA256 gradle/wrapper/gradle-wrapper.jar`가 [공식 JAR 체크섬](https://gradle.org/release-checksums/)과 일치했다. `.\gradlew.bat --version`은 Gradle 9.5.1, Launcher JVM 21.0.12를 출력했다. |
 | Windows PowerShell 기본 빌드 | PASSED | `.\gradlew.bat --no-daemon build`가 `Java compiler toolchain: 25`와 `BUILD SUCCESSFUL`을 출력했다. |
-| 로컬 정적 검토 | PASSED | Markdown 로컬 링크·앵커, 공백, Git 제외 규칙, 브랜드 SVG, CI YAML 및 Unix Wrapper 셸 구문을 확인했다. |
-| 신규 Gradle 배포본 다운로드 | NOT_RUN | 로컬에 이미 캐시된 Gradle 9.5.1을 사용했다. Wrapper 설정에 공식 배포 ZIP 체크섬을 기록했다. |
-| Linux GitHub Actions | PASSED | [Run 48748365320 · Linux](https://github.com/guseoh/Scree/actions/runs/48748365320/job/149857629014), `abe91cc`의 Wrapper 검증 및 `sh ./gradlew --no-daemon build` 단계 성공. |
-| Windows GitHub Actions | PASSED | [Run 48748365320 · Windows](https://github.com/guseoh/Scree/actions/runs/48748365320/job/149857628503), `abe91cc`의 Wrapper 검증 및 `.\gradlew.bat --no-daemon build` 단계 성공. |
-| Slice 1 단위·통합 테스트 | PASSED | `.\gradlew.bat --no-daemon build :testbed:integrationTest` 성공. 단위 5건 및 MySQL 8.4.9 통합 4건. [검증 결과](../../results/slice-01.md) |
-| Slice 1 원격 CI | [브랜치 CI](https://github.com/guseoh/Scree/actions?query=branch%3Acodex%2Fslice-1-lease-capture) | PR의 최신 커밋에서 Linux·Windows 기본 빌드와 Linux MySQL 통합 작업을 추적한다. |
+| Linux/Windows Foundation CI | PASSED | [CI 48748365320](https://github.com/guseoh/Scree/actions/runs/48748365320) 성공. |
+| 초기 Slice 1 단위·통합 검증 (PR #2) | PASSED | [PR #2](https://github.com/guseoh/Scree/pull/2) · [CI 48753648933](https://github.com/guseoh/Scree/actions/runs/48753648933) (Linux MySQL 8.4.9 통합 포함, Windows 빌드 성공). [검증 결과](../../results/slice-01.md) |
+| Phase 0 문서·설계·해설 글 정합성 검토 | PASSED | `AGENTS`, `SPEC`, `architecture`, `ROADMAP`, `ADR 0001~0004`, `docs/design/*`, `docs/guides/phase-00-architecture-and-design.md` 간 링크 및 계약 정합성 확인. |
+| Phase 1 고도화 단위·통합 테스트 | NOT_RUN | Phase 1 브랜치에서 `scree-core` + `scree-capture` 고도화 후 검증한다. |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
 ## 인계
 
-사용자 학습은 [실제 코드 기반 가이드](../learning/01-lease-capture.md)에서 요청 하나를 시작점으로 이어갈 수 있다. 오버헤드, 실제 프로젝트 부착, 시간 구간 분석 및 락 상관관계는 미검증 상태다. Slice 2는 별도 지시 후 착수한다.
+Phase 0 PR 병합 후 Phase 1 고도화로 진행한다.
+
+1. `core` 모듈(`ScreeEvent` sealed `record` 스키마 v2, `SqlNormalizer`) 추가
+2. `capture` 모듈 고도화(Lock-Free Hot Path, 배치 flush JSONL Writer, `meta.json`, 동적 `CaptureController`, `CaptureControlFilter` 보안 가드)
+3. `testbed` 통합 검증 및 GitHub Actions Linux(MySQL 8.4.9) / Windows CI 통과, `results/phase-01.md` 및 `docs/guides/phase-01-jdbc-capture-and-lockfree.md` 작성
