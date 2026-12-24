@@ -36,7 +36,10 @@
   2. `capture/build.gradle`에 `testImplementation 'jakarta.servlet:jakarta.servlet-api'` 추가(`CaptureControlFilterTest` 테스트 디스커버리 오류 해결).
   3. `CaptureRequestFilter.shouldNotFilter()`에서 제어 경로 접두사(기본 `/internal/scree`, 커스텀 `scree.control.base-path` 연동)를 제외해 `/captures/stop` 자기 관측(`inFlight == 1` → `INCOMPLETE`) 레이스 예방.
   4. `CaptureControllerTest.autoStopsWhenDurationElapses()`에서 `active.set(null)` 직후 `DRAINING` 구간 동안 `lastCompleted`를 조기 확인하던 대기 조건을 `IDLE` 상태 복귀까지 대기하도록 수정.
-- 상세 GitHub Actions Linux(실제 MySQL 8.4.9 통합 테스트 포함) / Windows CI 결과는 PR 체크 통과 후 이 문서에 업데이트한다.
+- **GitHub Actions CI (HEAD `6a22374`)**:
+  - [CI Run 51687788128](https://github.com/guseoh/Scree/actions/runs/51687788128) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51687788128/job/159778513234): 빌드, `:core:test`, `:capture:test`, 및 실제 MySQL 8.4.9 `:testbed:integrationTest` 5건 통과 (1m 23s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51687788128/job/159778513683): 빌드 및 단위 테스트 통과 (1m 11s)
 
 ### 한계 및 후속 과제
 - 실시간 Tail Ingest, 내장 SQLite WAL 저장, 배타적 시간 분해, SQL/N+1 집계 및 Before-After 비교 엔진은 **Phase 2** 범위다.
