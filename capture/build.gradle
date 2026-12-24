@@ -3,6 +3,7 @@ plugins {
 }
 
 dependencies {
+    api project(':core')
     api platform(springBootBom)
     api 'org.springframework:spring-jdbc'
     api 'org.springframework:spring-web'
@@ -11,6 +12,7 @@ dependencies {
     implementation 'com.mysql:mysql-connector-j'
     implementation 'tools.jackson.core:jackson-databind'
 
+    testImplementation 'jakarta.servlet:jakarta.servlet-api'
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }

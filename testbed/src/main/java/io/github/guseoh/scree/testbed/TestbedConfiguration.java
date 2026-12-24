@@ -2,6 +2,9 @@ package io.github.guseoh.scree.testbed;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
+import io.github.guseoh.scree.capture.CaptureControlFilter;
+import io.github.guseoh.scree.capture.CaptureController;
 import io.github.guseoh.scree.capture.CaptureRequestFilter;
 import io.github.guseoh.scree.capture.CaptureSession;
 import io.github.guseoh.scree.capture.CaptureTransactionListener;
@@ -19,7 +22,9 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
+import java.util.function.Supplier;
 
 @Configuration(proxyBeanMethods = false)
 class TestbedConfiguration {
@@ -35,36 +40,96 @@ class TestbedConfiguration {
         return new HikariDataSource(config);
     }
 
+    @Bean
+    @ConditionalOnProperty("scree.capture.path")
+    CaptureSession captureSession(Environment env, HikariDataSource hikariPool) throws IOException {
+        return CaptureSession.open(Path.of(env.getRequiredProperty("scree.capture.path")),
+                new io.github.guseoh.scree.capture.CaptureConfig(
+                        "testbed-static", List.of(),
+                        env.getProperty("scree.capture.capacity", Integer.class, 4096),
+                        Duration.ofSeconds(5),
+                        io.github.guseoh.scree.capture.CaptureConfig.DEFAULT_FLUSH_INTERVAL,
+                        io.github.guseoh.scree.capture.CaptureConfig.DEFAULT_FLUSH_BATCH_SIZE,
+                        io.github.guseoh.scree.core.event.SqlFingerprintMode.NORMALIZED,
+                        hikariPool.getPoolName(),
+                        hikariPool.getMaximumPoolSize(),
+                        null
+                ));
+    }
+
+    @Bean
+    @ConditionalOnProperty("scree.control.enabled")
+    CaptureController captureController(Environment env, HikariDataSource hikariPool) {
+        Path capturesDir = Path.of(env.getRequiredProperty("scree.captures.dir"));
+        return new CaptureController(
+                capturesDir,
+                env.getProperty("spring.application.name", "scree-testbed"),
+                hikariPool.getPoolName(),
+                hikariPool.getMaximumPoolSize(),
+                () -> {
+                    HikariPoolMXBean mx = hikariPool.getHikariPoolMXBean();
+                    return mx == null ? CaptureController.PoolMetrics.UNKNOWN
+                            : new CaptureController.PoolMetrics(mx.getActiveConnections(), mx.getThreadsAwaitingConnection());
+                }
+        );
+    }
+
+    @Bean
+    @ConditionalOnProperty("scree.control.enabled")
+    CaptureControlFilter captureControlFilter(CaptureController controller, Environment env) {
+        boolean prodActive = Arrays.stream(env.getActiveProfiles())
+                .anyMatch(p -> "prod".equalsIgnoreCase(p) || "production".equalsIgnoreCase(p));
+        return new CaptureControlFilter(
+                controller,
+                env.getProperty("scree.control.base-path", CaptureControlFilter.DEFAULT_BASE_PATH),
+                env.getProperty("scree.control.enabled", Boolean.class, false),
+                prodActive,
+                env.getProperty("scree.control.allow-in-prod", Boolean.class, false)
+        );
+    }
+
     @Bean(destroyMethod = "")
     @Primary
-    DataSource dataSource(HikariDataSource hikariPool, ObjectProvider<CaptureSession> capture) {
-        CaptureSession session = capture.getIfAvailable();
-        return session == null ? hikariPool : new InstrumentedDataSource(hikariPool, hikariPool.getPoolName(), session);
+    DataSource dataSource(HikariDataSource hikariPool,
+                          ObjectProvider<CaptureSession> capture,
+                          ObjectProvider<CaptureController> controller) {
+        Supplier<CaptureSession> supplier = sessionSupplier(capture, controller);
+        return supplier == null ? hikariPool : new InstrumentedDataSource(hikariPool, hikariPool.getPoolName(), supplier);
     }
 
     @Bean
-    @ConditionalOnProperty("scree.capture.path")
-    CaptureSession captureSession(Environment env) throws IOException {
-        return CaptureSession.open(Path.of(env.getRequiredProperty("scree.capture.path")),
-                env.getProperty("scree.capture.capacity", Integer.class, 4096), Duration.ofSeconds(5));
+    CaptureRequestFilter captureRequestFilter(Environment env,
+                                              ObjectProvider<CaptureSession> capture,
+                                              ObjectProvider<CaptureController> controller) {
+        Supplier<CaptureSession> supplier = sessionSupplier(capture, controller);
+        String controlBasePath = env.getProperty("scree.control.base-path", CaptureControlFilter.DEFAULT_BASE_PATH);
+        return new CaptureRequestFilter(supplier == null ? () -> null : supplier, controlBasePath);
     }
 
     @Bean
-    @ConditionalOnProperty("scree.capture.path")
-    CaptureRequestFilter captureRequestFilter(CaptureSession capture) {
-        return new CaptureRequestFilter(capture);
-    }
-
-    @Bean
-    JdbcTransactionManager transactionManager(DataSource dataSource, ObjectProvider<CaptureSession> capture) {
+    JdbcTransactionManager transactionManager(DataSource dataSource,
+                                              ObjectProvider<CaptureSession> capture,
+                                              ObjectProvider<CaptureController> controller) {
         JdbcTransactionManager manager = new JdbcTransactionManager(dataSource);
-        capture.ifAvailable(session -> manager.setTransactionExecutionListeners(
-                List.of(new CaptureTransactionListener(session))));
+        Supplier<CaptureSession> supplier = sessionSupplier(capture, controller);
+        if (supplier != null) {
+            manager.setTransactionExecutionListeners(List.of(new CaptureTransactionListener(supplier, "JDBC")));
+        }
         return manager;
     }
 
     @Bean
     TransactionTemplate transactionTemplate(JdbcTransactionManager manager) {
         return new TransactionTemplate(manager);
+    }
+
+    private static Supplier<CaptureSession> sessionSupplier(ObjectProvider<CaptureSession> capture,
+                                                            ObjectProvider<CaptureController> controller) {
+        CaptureController dynamic = controller.getIfAvailable();
+        if (dynamic != null) {
+            return dynamic::current;
+        }
+        CaptureSession staticSession = capture.getIfAvailable();
+        return staticSession == null ? null : () -> staticSession;
     }
 }
