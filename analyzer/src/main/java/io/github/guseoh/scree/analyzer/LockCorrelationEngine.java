@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -134,7 +135,74 @@ public final class LockCorrelationEngine {
         }
         aggregatedEdges.sort(Comparator.comparingInt(LockEdgeAggregateView::observedSamples).reversed());
 
-        return new LockContentionView(polling, List.copyOf(nodes.values()), List.copyOf(aggregatedEdges));
+        // Identify Root Blockers (blockers with zero outgoing wait edges) & Deadlock Cycles
+        Set<String> waiters = new LinkedHashSet<>();
+        Set<String> blockers = new LinkedHashSet<>();
+        Map<String, Set<String>> adj = new LinkedHashMap<>();
+        for (LockEdgeAggregateView e : aggregatedEdges) {
+            waiters.add(e.waiterNodeId());
+            blockers.add(e.blockerNodeId());
+            adj.computeIfAbsent(e.waiterNodeId(), ignored -> new LinkedHashSet<>()).add(e.blockerNodeId());
+        }
+        List<String> rootBlockers = new ArrayList<>();
+        for (String b : blockers) {
+            if (!waiters.contains(b)) {
+                rootBlockers.add(b);
+            }
+        }
+        List<List<String>> deadlockCycles = detectDeadlockCycles(adj);
+
+        return new LockContentionView(polling, List.copyOf(nodes.values()), List.copyOf(aggregatedEdges),
+                List.copyOf(rootBlockers), deadlockCycles);
+    }
+
+    private static List<List<String>> detectDeadlockCycles(Map<String, Set<String>> adj) {
+        List<List<String>> cycles = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        for (String start : adj.keySet()) {
+            List<String> path = new ArrayList<>();
+            Set<String> onStack = new HashSet<>();
+            dfsCycles(start, adj, path, onStack, cycles, seenKeys);
+        }
+        return List.copyOf(cycles);
+    }
+
+    private static void dfsCycles(String curr, Map<String, Set<String>> adj, List<String> path,
+                                  Set<String> onStack, List<List<String>> cycles, Set<String> seenKeys) {
+        path.add(curr);
+        onStack.add(curr);
+        for (String next : adj.getOrDefault(curr, Set.of())) {
+            int idx = path.indexOf(next);
+            if (idx >= 0) {
+                List<String> rawCycle = new ArrayList<>(path.subList(idx, path.size()));
+                String canonical = canonicalizeCycle(rawCycle);
+                if (seenKeys.add(canonical)) {
+                    cycles.add(List.copyOf(rawCycle));
+                }
+            } else if (!onStack.contains(next) && path.size() < 16) {
+                dfsCycles(next, adj, path, onStack, cycles, seenKeys);
+            }
+        }
+        path.removeLast();
+        onStack.remove(curr);
+    }
+
+    private static String canonicalizeCycle(List<String> cycle) {
+        if (cycle.isEmpty()) {
+            return "";
+        }
+        int minIdx = 0;
+        for (int i = 1; i < cycle.size(); i++) {
+            if (cycle.get(i).compareTo(cycle.get(minIdx)) < 0) {
+                minIdx = i;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cycle.size(); i++) {
+            if (i > 0) sb.append("->");
+            sb.append(cycle.get((minIdx + i) % cycle.size()));
+        }
+        return sb.toString();
     }
 
     private static LockNodeView buildNode(Long leaseId, long connId, String status, Map<Long, String> routeByLeaseId) {
@@ -209,7 +277,9 @@ public final class LockCorrelationEngine {
     public record LockContentionView(
             PollingSummary polling,
             List<LockNodeView> nodes,
-            List<LockEdgeAggregateView> edges
+            List<LockEdgeAggregateView> edges,
+            List<String> rootBlockerNodeIds,
+            List<List<String>> deadlockCycles
     ) {}
 
     private static final class EdgeAccum {

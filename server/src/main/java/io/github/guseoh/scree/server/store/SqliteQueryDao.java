@@ -531,7 +531,7 @@ final class SqliteQueryDao {
                            cl.acquired_request_id, cl.acquired_transaction_id, cl.route_template, cl.lease_status,
                            cl.has_overlapping_events, cl.osiv_extended, cl.has_lock_wait,
                            cl.start_offset_nanos, cl.end_offset_nanos, cl.duration_nanos,
-                           COALESCE(a.wait_duration_nanos, 0)
+                           COALESCE(a.wait_duration_nanos, 0), cl.call_site
                     FROM connection_leases cl
                     LEFT JOIN acquire_attempts a ON a.capture_id = cl.capture_id AND a.acquire_attempt_id = cl.acquire_attempt_id
                     WHERE cl.capture_id = ? AND cl.lease_id = ?
@@ -624,6 +624,7 @@ final class SqliteQueryDao {
                             acqReqId, acqTxId, txSummary, rs.getString(7), rs.getString(8),
                             rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
                             rs.getLong(15), rs.getLong(12), rs.getLong(13), rs.getLong(14),
+                            rs.getString(16),
                             slices, ops, edges));
                 }
             }
@@ -739,7 +740,7 @@ final class SqliteQueryDao {
                     SELECT lease_id, acquire_attempt_id, mysql_connection_id, mysql_session_status,
                            acquired_request_id, acquired_transaction_id, route_template, lease_status,
                            has_overlapping_events, osiv_extended, has_lock_wait,
-                           start_offset_nanos, end_offset_nanos, duration_nanos
+                           start_offset_nanos, end_offset_nanos, duration_nanos, call_site
                     FROM connection_leases
                     WHERE capture_id = ?
                     ORDER BY start_offset_nanos ASC, lease_id ASC
@@ -751,7 +752,7 @@ final class SqliteQueryDao {
                                 rs.getLong(1), rs.getLong(2), readNullableLong(rs, 3), rs.getString(4),
                                 readNullableLong(rs, 5), readNullableLong(rs, 6), rs.getString(7), rs.getString(8),
                                 rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
-                                rs.getLong(12), rs.getLong(13), rs.getLong(14)));
+                                rs.getLong(12), rs.getLong(13), rs.getLong(14), rs.getString(15)));
                     }
                 }
             }

@@ -2,6 +2,7 @@ export type AttributionCategory =
   | 'JDBC_EXECUTE'
   | 'JDBC_COMMIT_ROLLBACK'
   | 'JDBC_OTHER'
+  | 'EXTERNAL_IO_OBSERVED'
   | 'NON_JDBC_RESIDUAL'
   | 'UNKNOWN';
 
@@ -228,6 +229,7 @@ export interface LeaseDetailResponse {
   startOffsetNanos: number;
   endOffsetNanos: number;
   durationNanos: number;
+  callSite: string | null;
   slicesSumNanos: number;
   slicesExactMatch: boolean;
   slices: LeaseTimeSliceRecord[];
@@ -267,6 +269,8 @@ export interface LocksResponse {
   };
   nodes: LockNode[];
   edges: LockEdgeAggregate[];
+  rootBlockerNodeIds?: string[];
+  deadlockCycles?: string[][];
 }
 
 export interface SqlHotspot {

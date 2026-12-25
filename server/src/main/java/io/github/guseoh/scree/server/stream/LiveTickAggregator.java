@@ -9,6 +9,7 @@ import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.JdbcOperationRecord
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LeaseTimeSliceRecord;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
 import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
@@ -212,7 +213,7 @@ public final class LiveTickAggregator implements AutoCloseable {
                     long connId = acq.mysqlConnectionId() != null ? acq.mysqlConnectionId() : -1L;
                     openLeases.put(acq.leaseId(), new OpenLease(
                             acq.leaseId(), connId, acq.startOffsetNanos(), acq.endOffsetNanos(),
-                            acq.requestId(), acq.transactionId()));
+                            acq.requestId(), acq.transactionId(), acq.jvmThreadId()));
                     if (acq.requestId() != null) {
                         requestIdByLease.put(acq.leaseId(), acq.requestId());
                     }
@@ -235,6 +236,25 @@ public final class LiveTickAggregator implements AutoCloseable {
                     lease.addOp(JdbcOperationMapper.fromEvent(ex));
                     if (ex.sqlFingerprint() != null) {
                         lease.fpCounts.merge(ex.sqlFingerprint(), 1, Integer::sum);
+                    }
+                }
+            }
+            case ExternalIoEvent io -> {
+                observedEvents++;
+                for (OpenLease lease : openLeases.values()) {
+                    boolean sameCtx = (lease.requestId != null && lease.requestId.equals(io.requestId()))
+                            || (lease.requestId == null && io.requestId() == null && lease.jvmThreadId == io.jvmThreadId());
+                    if (sameCtx && io.endOffsetNanos() > lease.startOffsetNanos) {
+                        String host = io.targetHost() == null ? "" : io.targetHost();
+                        String path = io.targetPath() == null ? "" : io.targetPath();
+                        String target = (io.httpMethod() == null ? "" : io.httpMethod() + " ") + host + path
+                                + (io.httpStatus() != null ? " [" + io.httpStatus() + "]" : "");
+                        lease.addOp(new JdbcOperationRecord(
+                                io.eventId(), lease.leaseId, io.requestId(), io.transactionId(),
+                                null, target.trim(), io.ioType(), "EXTERNAL_IO",
+                                (io.ioType() == null ? "HTTP" : io.ioType()) + " " + io.httpMethod(),
+                                null, io.outcome(), io.error() == null ? null : io.error().exceptionClass(),
+                                null, null, io.startOffsetNanos(), io.endOffsetNanos(), io.durationNanos()));
                     }
                 }
             }
@@ -506,18 +526,20 @@ public final class LiveTickAggregator implements AutoCloseable {
         final long startOffsetNanos;
         final Long requestId;
         final Long transactionId;
+        final long jvmThreadId;
         final List<JdbcOperationRecord> ops = new ArrayList<>();
         final Map<String, Integer> fpCounts = new HashMap<>();
         boolean hasLockWait;
 
         OpenLease(long leaseId, long mysqlConnectionId, long acquireStartNanos, long startOffsetNanos,
-                  Long requestId, Long transactionId) {
+                  Long requestId, Long transactionId, long jvmThreadId) {
             this.leaseId = leaseId;
             this.mysqlConnectionId = mysqlConnectionId;
             this.acquireStartNanos = acquireStartNanos;
             this.startOffsetNanos = startOffsetNanos;
             this.requestId = requestId;
             this.transactionId = transactionId;
+            this.jvmThreadId = jvmThreadId;
         }
 
         void addOp(JdbcOperationRecord op) {

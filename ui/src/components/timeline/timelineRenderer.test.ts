@@ -23,6 +23,7 @@ const TEST_PALETTE: CanvasPalette = {
   catJdbcExec: '#58a6ff',
   catJdbcTx: '#a371f7',
   catJdbcOther: '#6e7681',
+  catExtIo: '#60a5fa',
   catResidual: '#f0883e',
   catUnknown: '#8b949e',
   catLock: '#f85149',

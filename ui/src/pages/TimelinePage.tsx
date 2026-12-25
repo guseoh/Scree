@@ -269,6 +269,10 @@ export function TimelinePage({
           {t.legendExec}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-ext-io)' }} />
+          {t.legendExtIo}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
           <span className="dot" style={{ background: 'var(--cat-residual)' }} />
           {t.legendResidual}
         </span>

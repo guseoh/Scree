@@ -108,12 +108,23 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
 
   const cap = id ? encodeURIComponent(id) : '';
   const maxSamples = Math.max(...data.edges.map((e) => e.observedSamples), 1);
+  const rootBlockers = new Set(data.rootBlockerNodeIds ?? []);
+  const deadlocks = data.deadlockCycles ?? [];
 
   return (
     <>
       <div className="page-header">
         <h1 className="page-title">{locale === 'ko' ? '락 경합' : 'Lock Contention'}</h1>
       </div>
+
+      {deadlocks.length > 0 && (
+        <div className="banner banner-error">
+          <span>
+            <strong>{locale === 'ko' ? '데드락 순환 감지됨:' : 'Deadlock Cycle Detected:'}</strong>{' '}
+            {deadlocks.map((c) => [...c, c[0]].join(' → ')).join(' | ')}
+          </span>
+        </div>
+      )}
 
       <div className="meta-strip">
         <span className="meta-strip-item">
@@ -280,11 +291,14 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
               const p = layout.pos.get(n.nodeId);
               if (!p) return null;
               const isExternal = n.kind === 'EXTERNAL_SESSION';
-              const stroke = isExternal
-                ? 'var(--cat-residual)'
-                : n.kind === 'AMBIGUOUS_SESSION'
-                  ? 'var(--cat-wait)'
-                  : 'var(--border-strong)';
+              const isRootBlocker = rootBlockers.has(n.nodeId);
+              const stroke = isRootBlocker
+                ? 'var(--cat-lock)'
+                : isExternal
+                  ? 'var(--cat-residual)'
+                  : n.kind === 'AMBIGUOUS_SESSION'
+                    ? 'var(--cat-wait)'
+                    : 'var(--border-strong)';
               const interactive = n.leaseId !== null;
               return (
                 <g
@@ -295,7 +309,7 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                   tabIndex={interactive ? 0 : undefined}
                   aria-label={
                     interactive
-                      ? `Lease #${n.leaseId}`
+                      ? `Lease #${n.leaseId}${isRootBlocker ? ' (Root Blocker)' : ''}`
                       : `Conn #${n.mysqlConnectionId} (${n.kind})`
                   }
                   onClick={() => {
@@ -314,7 +328,7 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                     rx={8}
                     fill="var(--bg-surface)"
                     stroke={stroke}
-                    strokeWidth={1.4}
+                    strokeWidth={isRootBlocker ? 2 : 1.4}
                     strokeDasharray={isExternal ? '4 3' : undefined}
                   />
                   <text
@@ -327,6 +341,29 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                   >
                     {n.leaseId !== null ? `Lease #${n.leaseId}` : `Conn #${n.mysqlConnectionId}`}
                   </text>
+                  {isRootBlocker && (
+                    <g transform={`translate(${NODE_W - 84}, 7)`}>
+                      <rect
+                        width={74}
+                        height={16}
+                        rx={4}
+                        fill="rgba(248, 113, 113, 0.16)"
+                        stroke="rgba(248, 113, 113, 0.5)"
+                        strokeWidth={0.8}
+                      />
+                      <text
+                        x={37}
+                        y={11.5}
+                        textAnchor="middle"
+                        fill="var(--cat-lock)"
+                        fontSize="8.5"
+                        fontWeight="700"
+                        fontFamily="var(--font-mono)"
+                      >
+                        ROOT BLOCKER
+                      </text>
+                    </g>
+                  )}
                   <text
                     x={12}
                     y={37}

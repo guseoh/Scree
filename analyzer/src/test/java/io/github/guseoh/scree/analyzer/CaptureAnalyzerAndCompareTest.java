@@ -1,9 +1,11 @@
 package io.github.guseoh.scree.analyzer;
 
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
+import io.github.guseoh.scree.analyzer.model.AttributionCategory;
 import io.github.guseoh.scree.analyzer.model.CompareReport;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -52,6 +54,44 @@ class CaptureAnalyzerAndCompareTest {
         assertTrue(perfetto.contains("\"traceEvents\""));
         assertTrue(perfetto.contains("Lease#1 GET /api/orders"));
         assertTrue(perfetto.contains("JDBC_EXECUTE"));
+    }
+
+    @Test
+    void attributesExternalIoExclusivelyAndPreservesCallSite() {
+        List<ScreeEvent> events = new ArrayList<>();
+        long eid = 0;
+        events.add(new CaptureStartEvent(2, "cap-ext", ++eid, "CAPTURE_START", 0, 0, 0,
+                "ext-io", List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                "hikari", 4, "NORMALIZED", null, 4096, 5000));
+        events.add(new LeaseAcquireEvent(2, "cap-ext", ++eid, "LEASE_ACQUIRE", 0, 10 * MS, 10 * MS,
+                10, 1L, 100L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", 50L, null));
+        events.add(new JdbcExecuteEvent(2, "cap-ext", ++eid, "JDBC_EXECUTE", 12 * MS, 22 * MS, 10 * MS,
+                10, 1L, 100L, "hikari", 1L, "executeQuery", 1L, 100L,
+                "fp1", "SELECT 1", "SELECT", "SUCCESS", null));
+        events.add(new ExternalIoEvent(2, "cap-ext", ++eid, "EXTERNAL_IO", 25 * MS, 125 * MS, 100 * MS,
+                10, 1L, 100L, "HTTP", "POST", "pg.example", "/v1/pay", 200, "SUCCESS", null));
+        events.add(new LeaseReleaseEvent(2, "cap-ext", ++eid, "LEASE_RELEASE", 130 * MS, 132 * MS, 2 * MS,
+                10, 1L, null, "hikari", 1L, "close", 1L, 100L, "SUCCESS", null,
+                "com.example.PayService.charge(PayService.java:44)"));
+        events.add(new CaptureEndEvent(2, "cap-ext", ++eid, "CAPTURE_END", 135 * MS, 136 * MS, MS,
+                "COMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false));
+
+        AnalyzedCapture analyzed = CaptureAnalyzer.analyze(events);
+        assertEquals(1, analyzed.leases().size());
+        var lease = analyzed.leases().getFirst();
+        assertEquals("com.example.PayService.charge(PayService.java:44)", lease.callSite());
+
+        long extIoNanos = analyzed.timeSlices().stream()
+                .filter(s -> s.attribution() == AttributionCategory.EXTERNAL_IO_OBSERVED)
+                .mapToLong(AnalyzedCapture.LeaseTimeSliceRecord::durationNanos)
+                .sum();
+        assertEquals(100 * MS, extIoNanos);
+
+        long totalSliceNanos = analyzed.timeSlices().stream()
+                .mapToLong(AnalyzedCapture.LeaseTimeSliceRecord::durationNanos)
+                .sum();
+        assertEquals(lease.durationNanos(), totalSliceNanos);
+        assertTrue(analyzed.jdbcOperations().stream().anyMatch(op -> "EXTERNAL_IO".equals(op.category())));
     }
 
     private static List<ScreeEvent> buildEvents(String captureId, String label, int nPlusOneCount,

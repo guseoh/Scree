@@ -23,6 +23,7 @@
   --cat-jdbc-exec: #34d399;
   --cat-jdbc-tx: #a78bfa;
   --cat-jdbc-other: #71717a;
+  --cat-ext-io: #60a5fa;
   --cat-residual: #fb923c;
   --cat-wait: #facc15;
   --cat-lock: #f87171;
@@ -59,6 +60,7 @@
   --cat-jdbc-exec: #10b981;
   --cat-jdbc-tx: #7c3aed;
   --cat-jdbc-other: #71717a;
+  --cat-ext-io: #2563eb;
   --cat-residual: #ea580c;
   --cat-wait: #ca8a04;
   --cat-lock: #dc2626;

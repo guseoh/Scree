@@ -128,6 +128,24 @@ export function InspectorDrawer({
             )}
           </div>
 
+          {d.callSite && (
+            <div
+              className="mono"
+              style={{
+                fontSize: 11,
+                color: 'var(--text-secondary)',
+                padding: '6px 8px',
+                borderRadius: 6,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-subtle)',
+                overflowWrap: 'anywhere',
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)', marginRight: 6 }}>CALL SITE</span>
+              {d.callSite}
+            </div>
+          )}
+
           <div
             style={{
               display: 'flex',

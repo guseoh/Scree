@@ -48,6 +48,8 @@ export function categoryColor(cat: AttributionCategory): string {
       return 'var(--cat-jdbc-tx)';
     case 'JDBC_OTHER':
       return 'var(--cat-jdbc-other)';
+    case 'EXTERNAL_IO_OBSERVED':
+      return 'var(--cat-ext-io)';
     case 'NON_JDBC_RESIDUAL':
       return 'var(--cat-residual)';
     case 'UNKNOWN':
@@ -66,6 +68,7 @@ export interface CanvasPalette {
   catJdbcExec: string;
   catJdbcTx: string;
   catJdbcOther: string;
+  catExtIo: string;
   catResidual: string;
   catWait: string;
   catLock: string;
@@ -92,6 +95,7 @@ export function resolveCanvasPalette(): CanvasPalette {
     catJdbcExec: read('--cat-jdbc-exec', isLight ? '#10b981' : '#34d399'),
     catJdbcTx: read('--cat-jdbc-tx', isLight ? '#7c3aed' : '#a78bfa'),
     catJdbcOther: read('--cat-jdbc-other', '#71717a'),
+    catExtIo: read('--cat-ext-io', isLight ? '#2563eb' : '#60a5fa'),
     catResidual: read('--cat-residual', isLight ? '#ea580c' : '#fb923c'),
     catWait: read('--cat-wait', isLight ? '#ca8a04' : '#facc15'),
     catLock: read('--cat-lock', isLight ? '#dc2626' : '#f87171'),
@@ -110,6 +114,8 @@ export function categoryCanvasColor(cat: AttributionCategory, palette: CanvasPal
       return palette.catJdbcTx;
     case 'JDBC_OTHER':
       return palette.catJdbcOther;
+    case 'EXTERNAL_IO_OBSERVED':
+      return palette.catExtIo;
     case 'NON_JDBC_RESIDUAL':
       return palette.catResidual;
     case 'UNKNOWN':
@@ -125,6 +131,8 @@ export function categoryLabel(cat: AttributionCategory): string {
       return 'Commit / Rollback';
     case 'JDBC_OTHER':
       return 'JDBC Other';
+    case 'EXTERNAL_IO_OBSERVED':
+      return 'External I/O';
     case 'NON_JDBC_RESIDUAL':
       return 'Non-JDBC Residual';
     case 'UNKNOWN':

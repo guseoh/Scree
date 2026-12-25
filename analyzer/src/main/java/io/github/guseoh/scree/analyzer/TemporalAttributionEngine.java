@@ -117,6 +117,7 @@ public final class TemporalAttributionEngine {
         return switch (eventType) {
             case "JDBC_EXECUTE" -> AttributionCategory.JDBC_EXECUTE;
             case "JDBC_COMMIT", "JDBC_ROLLBACK" -> AttributionCategory.JDBC_COMMIT_ROLLBACK;
+            case "EXTERNAL_IO" -> AttributionCategory.EXTERNAL_IO_OBSERVED;
             default -> AttributionCategory.JDBC_OTHER;
         };
     }

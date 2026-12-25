@@ -138,6 +138,7 @@ public final class ApiResponses {
             long startOffsetNanos,
             long endOffsetNanos,
             long durationNanos,
+            String callSite,
             long slicesSumNanos,
             boolean slicesExactMatch,
             List<LeaseTimeSliceRecord> slices,
@@ -151,7 +152,7 @@ public final class ApiResponses {
                     d.acquiredRequestId(), d.acquiredTransactionId(), d.transaction(), d.routeTemplate(),
                     d.leaseStatus(), d.hasOverlappingEvents(), d.osivExtended(), d.hasLockWait(),
                     d.acquireWaitNanos(), d.startOffsetNanos(), d.endOffsetNanos(), d.durationNanos(),
-                    slicesSum, slicesSum == d.durationNanos(),
+                    d.callSite(), slicesSum, slicesSum == d.durationNanos(),
                     d.slices(), d.operations(), d.lockWaitEdges());
         }
     }

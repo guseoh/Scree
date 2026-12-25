@@ -1,6 +1,7 @@
 package io.github.guseoh.scree.server.store;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -119,6 +120,7 @@ final class SqliteSchema {
                   start_offset_nanos      INTEGER NOT NULL,
                   end_offset_nanos        INTEGER NOT NULL,
                   duration_nanos          INTEGER NOT NULL,
+                  call_site               TEXT,
                   PRIMARY KEY (capture_id, lease_id)
                 )
                 """,
@@ -223,6 +225,25 @@ final class SqliteSchema {
         try (Statement stmt = conn.createStatement()) {
             for (String sql : ddl) {
                 stmt.execute(sql);
+            }
+        }
+        ensureColumnExists(conn, "connection_leases", "call_site", "TEXT");
+    }
+
+    static void ensureColumnExists(Connection conn, String table, String column, String columnDef) throws SQLException {
+        boolean found = false;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (rs.next()) {
+                if (column.equalsIgnoreCase(rs.getString("name"))) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + columnDef);
             }
         }
     }

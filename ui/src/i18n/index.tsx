@@ -190,6 +190,7 @@ const ko = {
   truncatedWarn: '시간창 내 Lease가 2,000건으로 제한되었습니다. 구간을 확대하거나 라우트를 필터링하세요.',
   legendWait: '획득 대기',
   legendExec: 'JDBC 실행',
+  legendExtIo: '외부 HTTP I/O',
   legendResidual: '비-JDBC 잔여',
   legendTx: '커밋/롤백 (점선: OSIV)',
   legendOther: '기타 JDBC',
@@ -470,6 +471,7 @@ const en: Record<keyof typeof ko, unknown> = {
   truncatedWarn: 'Window truncated to 2,000 leases. Zoom in or filter by route to inspect every slice.',
   legendWait: 'Acquire Wait',
   legendExec: 'JDBC Execute',
+  legendExtIo: 'External HTTP I/O',
   legendResidual: 'Non-JDBC Residual',
   legendTx: 'Commit / Rollback (dashed: OSIV)',
   legendOther: 'JDBC Other',
@@ -583,6 +585,8 @@ export function getCategoryLabel(cat: AttributionCategory, locale: Locale): stri
         return '커밋 / 롤백';
       case 'JDBC_OTHER':
         return '기타 JDBC';
+      case 'EXTERNAL_IO_OBSERVED':
+        return '외부 HTTP I/O';
       case 'NON_JDBC_RESIDUAL':
         return '비-JDBC 잔여';
       case 'UNKNOWN':
@@ -596,6 +600,8 @@ export function getCategoryLabel(cat: AttributionCategory, locale: Locale): stri
       return 'Commit / Rollback';
     case 'JDBC_OTHER':
       return 'JDBC Other';
+    case 'EXTERNAL_IO_OBSERVED':
+      return 'External HTTP I/O';
     case 'NON_JDBC_RESIDUAL':
       return 'Non-JDBC Residual';
     case 'UNKNOWN':
