@@ -99,5 +99,19 @@ describe('liveRingBuffer', () => {
     const tick = applyTick(snap, 2, 50_000_000, [], [f1Dup, f2], [g1, g2]);
     expect(tick.state.failedAcquires.map((f) => f.acquireAttemptId)).toEqual([101, 102]);
     expect(tick.state.pollGaps).toEqual([g1, g2]);
+    expect(tick.state.maxOffsetNanos).toBe(50_000_000);
+  });
+
+  it('maintains monotonic maxOffsetNanos across empty ticks and handles unknown connId (-1)', () => {
+    const snap = applySnapshot(1, [makeLease(1, -1, 10, 25)], [], []);
+    expect(snap.maxOffsetNanos).toBe(25_000_000);
+
+    const tick = applyTick(snap, 2, 10_000_000, [], [], []);
+    expect(tick.state.maxOffsetNanos).toBe(25_000_000);
+
+    const lanes = groupLeasesIntoLanes(tick.state.leases);
+    expect(lanes).toHaveLength(1);
+    expect(lanes[0].mysqlConnectionId).toBe(-1);
+    expect(lanes[0].slotIndex).toBe(0);
   });
 });

@@ -54,8 +54,6 @@ class ScreeOverheadBenchmarkTest {
 
     @Test
     void measuresScreeObserverOverheadBaselineVsIdleVsCapturing() throws Exception {
-        int warmup = 500;
-        int measured = 2_000;
         HikariConfig cfg = new HikariConfig();
         cfg.setPoolName("scree-bench-pool");
         cfg.setJdbcUrl("jdbc:h2:mem:scree_bench_" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
@@ -69,32 +67,63 @@ class ScreeOverheadBenchmarkTest {
                      pool.getMaximumPoolSize(), CaptureController.PoolMetricsSupplier.NONE)) {
             InstrumentedDataSource instrumented = new InstrumentedDataSource(pool, pool.getPoolName(), controller);
 
-            // Pre-warm JVM JIT & H2 statement cache before timing all 3 modes fairly
-            runSelectBenchmark(pool, 0, 1_000);
+            // Warm up all 3 code paths (Baseline, IDLE, CAPTURING) before timing so C2 JIT
+            // compilation finishes evenly and does not bias whichever mode runs first.
+            int warmupPerMode = 1_500;
+            runSelectSamples(pool, warmupPerMode);
+            runSelectSamples(instrumented, warmupPerMode);
+            controller.start(new CaptureController.StartRequest(
+                    "overhead-warmup", List.of("warmup"), null, 32_768, SqlFingerprintMode.NORMALIZED, null));
+            runSelectSamples(instrumented, warmupPerMode);
+            CaptureController.StopResult warmupStopped = controller.stop();
+            assertEquals("COMPLETE", warmupStopped.completeness(), "Warmup capture must drain cleanly");
 
-            BenchStats baseline = runSelectBenchmark(pool, warmup, measured);
-            BenchStats idle = runSelectBenchmark(instrumented, warmup, measured);
+            // Interleave 5 rounds x 500 ops per mode (2,500 measured ops/mode) to eliminate ordering drift.
+            int rounds = 5;
+            int opsPerRound = 500;
+            int totalMeasured = rounds * opsPerRound;
+            long[] baselineSamples = new long[totalMeasured];
+            long[] idleSamples = new long[totalMeasured];
+            long[] capturingSamples = new long[totalMeasured];
+            long baselineWall = 0L;
+            long idleWall = 0L;
+            long capturingWall = 0L;
 
-            CaptureController.StartResult started = controller.start(new CaptureController.StartRequest(
-                    "overhead-bench", List.of("phase6"), null, 32_768, SqlFingerprintMode.NORMALIZED, null));
-            BenchStats capturing = runSelectBenchmark(instrumented, warmup, measured);
-            CaptureController.StopResult stopped = controller.stop();
+            for (int r = 0; r < rounds; r++) {
+                int offset = r * opsPerRound;
+                if (r % 2 == 0) {
+                    baselineWall += recordRound(pool, baselineSamples, offset, opsPerRound);
+                    idleWall += recordRound(instrumented, idleSamples, offset, opsPerRound);
+                } else {
+                    idleWall += recordRound(instrumented, idleSamples, offset, opsPerRound);
+                    baselineWall += recordRound(pool, baselineSamples, offset, opsPerRound);
+                }
+                CaptureController.StartResult started = controller.start(new CaptureController.StartRequest(
+                        "overhead-bench-r" + r, List.of("phase6"), null, 32_768, SqlFingerprintMode.NORMALIZED, null));
+                capturingWall += recordRound(instrumented, capturingSamples, offset, opsPerRound);
+                CaptureController.StopResult stopped = controller.stop();
 
-            assertEquals("COMPLETE", stopped.completeness(), "Benchmark capture must drain completely");
-            assertEquals(0L, stopped.summary().dropped(), "Benchmark capture must not drop events");
-            assertEquals(0L, stopped.summary().openLeases());
+                assertEquals("COMPLETE", stopped.completeness(), "Benchmark capture must drain completely");
+                assertEquals(0L, stopped.summary().dropped(), "Benchmark capture must not drop events");
+                assertEquals(0L, stopped.summary().openLeases());
+                if (r == rounds - 1) {
+                    AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(Path.of(started.eventsPath()));
+                    assertEquals(opsPerRound, analyzed.leases().size());
+                }
+            }
 
-            AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(Path.of(started.eventsPath()));
-            assertEquals(warmup + measured, analyzed.leases().size());
+            BenchStats baseline = computeStats(baselineSamples, baselineWall);
+            BenchStats idle = computeStats(idleSamples, idleWall);
+            BenchStats capturing = computeStats(capturingSamples, capturingWall);
 
             System.out.printf(Locale.ROOT,
-                    "%n=== PHASE 6 SELF-OVERHEAD BENCHMARK (HikariCP + H2, warmup=%d, measured=%d) ===%n"
+                    "%n=== PHASE 6 SELF-OVERHEAD BENCHMARK (HikariCP + H2, interleaved %dx%d=%d ops/mode) ===%n"
                             + "| Mode | P50 (us) | P95 (us) | P99 (us) | Mean (us) | Throughput (ops/s) |%n"
                             + "| --- | ---: | ---: | ---: | ---: | ---: |%n"
                             + "| Baseline (Raw Hikari) | %.1f | %.1f | %.1f | %.1f | %.0f |%n"
                             + "| Scree IDLE | %.1f | %.1f | %.1f | %.1f | %.0f |%n"
                             + "| Scree CAPTURING (NORMALIZED) | %.1f | %.1f | %.1f | %.1f | %.0f |%n",
-                    warmup, measured,
+                    rounds, opsPerRound, totalMeasured,
                     baseline.p50Us, baseline.p95Us, baseline.p99Us, baseline.meanUs, baseline.opsPerSec,
                     idle.p50Us, idle.p95Us, idle.p99Us, idle.meanUs, idle.opsPerSec,
                     capturing.p50Us, capturing.p95Us, capturing.p99Us, capturing.meanUs, capturing.opsPerSec);
@@ -219,25 +248,31 @@ class ScreeOverheadBenchmarkTest {
                 exp4.kpiDiff().totalLeases().base(), exp4.kpiDiff().totalLeases().target());
     }
 
-    private static BenchStats runSelectBenchmark(DataSource ds, int warmup, int measured) throws Exception {
-        for (int i = 0; i < warmup; i++) {
+    private static void runSelectSamples(DataSource ds, int count) throws Exception {
+        for (int i = 0; i < count; i++) {
             executeOnce(ds, i);
         }
-        long[] samples = new long[measured];
+    }
+
+    private static long recordRound(DataSource ds, long[] samples, int offset, int count) throws Exception {
         long startWall = System.nanoTime();
-        for (int i = 0; i < measured; i++) {
+        for (int i = 0; i < count; i++) {
             long t0 = System.nanoTime();
-            executeOnce(ds, i);
-            samples[i] = System.nanoTime() - t0;
+            executeOnce(ds, offset + i);
+            samples[offset + i] = System.nanoTime() - t0;
         }
-        long totalNanos = System.nanoTime() - startWall;
-        Arrays.sort(samples);
-        double meanUs = Arrays.stream(samples).average().orElse(0.0) / 1_000.0;
-        double opsPerSec = measured / (totalNanos / 1_000_000_000.0);
+        return System.nanoTime() - startWall;
+    }
+
+    private static BenchStats computeStats(long[] samples, long totalNanos) {
+        long[] sorted = Arrays.copyOf(samples, samples.length);
+        Arrays.sort(sorted);
+        double meanUs = Arrays.stream(sorted).average().orElse(0.0) / 1_000.0;
+        double opsPerSec = sorted.length / (totalNanos / 1_000_000_000.0);
         return new BenchStats(
-                percentileUs(samples, 0.50),
-                percentileUs(samples, 0.95),
-                percentileUs(samples, 0.99),
+                percentileUs(sorted, 0.50),
+                percentileUs(sorted, 0.95),
+                percentileUs(sorted, 0.99),
                 meanUs,
                 opsPerSec);
     }

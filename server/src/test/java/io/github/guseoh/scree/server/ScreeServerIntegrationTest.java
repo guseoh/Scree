@@ -201,6 +201,35 @@ class ScreeServerIntegrationTest {
                 assertEquals(413, put(client, api + "/target/config",
                         "{\"controlBaseUrl\":\"" + "a".repeat(1024 * 1024 + 32) + "\"}").statusCode());
 
+                // Cross-origin REST CSRF & WebSocket CSWSH guards
+                HttpResponse<String> crossOriginRest = client.send(
+                        HttpRequest.newBuilder(URI.create(api + "/captures"))
+                                .header("Origin", "https://evil.example")
+                                .GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(403, crossOriginRest.statusCode());
+                assertEquals("FORBIDDEN_ORIGIN", JSON.readTree(crossOriginRest.body()).get("errorCode").asString());
+
+                HttpResponse<String> crossSiteFetch = client.send(
+                        HttpRequest.newBuilder(URI.create(api + "/captures"))
+                                .header("Sec-Fetch-Site", "cross-site")
+                                .GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(403, crossSiteFetch.statusCode());
+
+                HttpResponse<String> loopbackOriginRest = client.send(
+                        HttpRequest.newBuilder(URI.create(api + "/captures"))
+                                .header("Origin", "http://localhost:5173")
+                                .GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, loopbackOriginRest.statusCode());
+
+                assertThrows(Exception.class, () -> client.newWebSocketBuilder()
+                        .header("Origin", "https://evil.example")
+                        .buildAsync(URI.create(server.wsBaseUrl() + "/ws/captures/" + cap1 + "/live"),
+                                new WebSocket.Listener() {})
+                        .get(5, TimeUnit.SECONDS));
+
                 // 6. Verify startup discovery + reindex preserves events_path (Perfetto + Delete succeed)
                 String discoveredId = "discovered-cap-1";
                 Path discoveredDir = capturesDir.resolve(discoveredId);

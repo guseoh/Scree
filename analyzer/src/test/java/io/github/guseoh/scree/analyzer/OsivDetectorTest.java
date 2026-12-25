@@ -6,6 +6,7 @@ import io.github.guseoh.scree.analyzer.model.AttributionCategory;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -34,5 +35,22 @@ class OsivDetectorTest {
                 "JDBC_EXECUTE", "executeQuery", null, "SUCCESS", null, null, null,
                 13 * MS, 15 * MS, 2 * MS);
         assertTrue(OsivDetector.isOsivExtended(12 * MS, List.of(), List.of(postTxSql)));
+    }
+
+    @Test
+    void resolvesTxEndWhenConnectionWasAcquiredBeforeTransactionStarted() {
+        JdbcOperationRecord txOp = new JdbcOperationRecord(
+                10L, 1L, 1L, 77L, "fp1", "SELECT * FROM orders WHERE id = ?", "SELECT",
+                "JDBC_EXECUTE", "executeQuery", null, "SUCCESS", null, null, null,
+                5 * MS, 8 * MS, 3 * MS);
+        JdbcOperationRecord postTxLazy = new JdbcOperationRecord(
+                11L, 1L, 1L, null, "fp2", "SELECT * FROM items WHERE order_id = ?", "SELECT",
+                "JDBC_EXECUTE", "executeQuery", null, "SUCCESS", null, null, null,
+                25 * MS, 28 * MS, 3 * MS);
+        Map<Long, Long> txEnds = Map.of(77L, 15 * MS);
+
+        Long resolved = OsivDetector.resolveLastTxEndNanos(null, List.of(txOp, postTxLazy), txEnds);
+        assertEquals(15 * MS, resolved);
+        assertTrue(OsivDetector.isOsivExtended(resolved, List.of(), List.of(txOp, postTxLazy)));
     }
 }

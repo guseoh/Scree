@@ -17,6 +17,7 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -103,11 +104,36 @@ class CaptureControlFilterTest {
                     controller, "/internal/scree", false, false, false);
             ResponseResult pass = invoke(disabled, "GET", "/internal/scree/status", "203.0.113.10", "");
             assertTrue(pass.chainCalled());
+
+            // Origin & Sec-Fetch-Site CSRF guards
+            ResponseResult evilOrigin = invoke(loopbackOnly, "POST", "/internal/scree/captures/start",
+                    "127.0.0.1", "{}", Map.of("Origin", "https://evil.example"));
+            assertEquals(403, evilOrigin.status());
+            assertEquals("FORBIDDEN_ORIGIN", evilOrigin.json().path("errorCode").asString());
+
+            ResponseResult nullOrigin = invoke(loopbackOnly, "POST", "/internal/scree/captures/start",
+                    "127.0.0.1", "{}", Map.of("Origin", "null"));
+            assertEquals(403, nullOrigin.status());
+            assertEquals("FORBIDDEN_ORIGIN", nullOrigin.json().path("errorCode").asString());
+
+            ResponseResult crossSite = invoke(loopbackOnly, "POST", "/internal/scree/captures/start",
+                    "127.0.0.1", "{}", Map.of("Sec-Fetch-Site", "cross-site"));
+            assertEquals(403, crossSite.status());
+            assertEquals("FORBIDDEN_ORIGIN", crossSite.json().path("errorCode").asString());
+
+            ResponseResult localOrigin = invoke(loopbackOnly, "GET", "/internal/scree/status",
+                    "127.0.0.1", "", Map.of("Origin", "http://localhost:19420", "Sec-Fetch-Site", "same-site"));
+            assertEquals(200, localOrigin.status());
         }
     }
 
     private static ResponseResult invoke(CaptureControlFilter filter, String method, String uri,
                                          String remoteAddr, String body) throws Exception {
+        return invoke(filter, method, uri, remoteAddr, body, Map.of());
+    }
+
+    private static ResponseResult invoke(CaptureControlFilter filter, String method, String uri,
+                                         String remoteAddr, String body, Map<String, String> headers) throws Exception {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         ByteArrayInputStream stream = new ByteArrayInputStream(bytes);
         AtomicInteger status = new AtomicInteger(200);
@@ -130,6 +156,7 @@ class CaptureControlFilterTest {
                     case "getRequestURI" -> uri;
                     case "getRemoteAddr" -> remoteAddr;
                     case "getInputStream" -> input;
+                    case "getHeader" -> headers.get(args[0]);
                     case "getAttribute" -> null;
                     case "setAttribute", "removeAttribute" -> null;
                     case "getDispatcherType" -> jakarta.servlet.DispatcherType.REQUEST;
