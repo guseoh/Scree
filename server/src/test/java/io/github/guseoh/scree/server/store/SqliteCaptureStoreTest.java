@@ -10,6 +10,8 @@ import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
 import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
 import io.github.guseoh.scree.core.event.LeaseReleaseEvent;
+import io.github.guseoh.scree.core.event.LockPollSampleEvent;
+import io.github.guseoh.scree.core.event.LockWaitObservedEvent;
 import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.core.event.TxBoundaryEvent;
 import io.github.guseoh.scree.server.store.StoreModels.CaptureSummaryView;
@@ -79,6 +81,17 @@ class SqliteCaptureStoreTest {
             List<SqlHotspotView> hotspots = store.findSqlHotspots("cap-1", "nPlusOne", 5);
             assertEquals(1, hotspots.size());
             assertEquals(1, hotspots.getFirst().nPlusOneSuspectedLeases());
+
+            var locks = store.findLocks("cap-1").orElseThrow();
+            assertTrue(locks.polling().enabled());
+            assertEquals(50, locks.polling().configuredIntervalMs());
+            assertEquals(1, locks.polling().sampleCount());
+            assertEquals(1, locks.edges().size());
+            assertEquals("MATCHED", locks.edges().getFirst().waiterMappingStatus());
+            assertEquals("UNMATCHED", locks.edges().getFirst().blockerMappingStatus());
+            assertEquals("EXTERNAL_SESSION", locks.nodes().stream()
+                    .filter(n -> n.mysqlConnectionId() == 999L).findFirst().orElseThrow().kind());
+            assertEquals(1, detail.lockWaitEdges().size());
 
             CompareReport report = store.compare("cap-1", "cap-2");
             assertEquals("before-updated", report.base().label());
@@ -167,6 +180,12 @@ class SqliteCaptureStoreTest {
                     1, 1L, 10L, "hikari", 1L, "executeQuery", 1L, 10L,
                     "deadbeef01234567", "SELECT * FROM orders WHERE id = ?", "SELECT", "SUCCESS", null));
             cursor += 12 * MS;
+        }
+        if ("cap-1".equals(captureId)) {
+            events.add(new LockPollSampleEvent(2, captureId, ++eid, "LOCK_POLL_SAMPLE", 10 * MS, 12 * MS, 2 * MS,
+                    1L, 1, "SUCCESS", null));
+            events.add(new LockWaitObservedEvent(2, captureId, ++eid, "LOCK_WAIT_OBSERVED", 10 * MS, 12 * MS, 2 * MS,
+                    1L, connId, 999L, 101L, 199L, "trxW", "trxB", "shop", "orders", "PRIMARY", "RECORD", "X", "WAITING"));
         }
         events.add(new JdbcCommitEvent(2, captureId, ++eid, "JDBC_COMMIT", cursor, cursor + 3 * MS, 3 * MS,
                 1, 1L, 10L, "hikari", 1L, "commit", 1L, 10L, "SUCCESS", null));

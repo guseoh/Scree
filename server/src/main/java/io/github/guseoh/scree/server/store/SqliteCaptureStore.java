@@ -2,6 +2,7 @@ package io.github.guseoh.scree.server.store;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
 import io.github.guseoh.scree.analyzer.CompareEngine;
+import io.github.guseoh.scree.analyzer.LockCorrelationEngine.LockContentionView;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.AcquireAttemptRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.AttributionBreakdown;
@@ -448,6 +449,14 @@ public final class SqliteCaptureStore implements CaptureStore {
                       capture_id, poll_id, start_offset_nanos, end_offset_nanos, duration_nanos,
                       wait_row_count, poll_gap_before, outcome
                     ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    """);
+                 PreparedStatement lockPs = conn.prepareStatement("""
+                    INSERT OR IGNORE INTO lock_wait_edges (
+                      capture_id, edge_id, poll_id, waiter_conn_id, blocker_conn_id,
+                      waiter_thread_id, blocker_thread_id, waiter_trx_id, blocker_trx_id,
+                      waiter_lease_id, blocker_lease_id, waiter_mapping_status, blocker_mapping_status,
+                      lock_schema, lock_table, lock_index, lock_type, lock_mode, lock_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'UNMATCHED', 'UNMATCHED', ?, ?, ?, ?, ?, ?)
                     """)) {
                 for (ScreeEvent event : events) {
                     switch (event) {
@@ -531,13 +540,31 @@ public final class SqliteCaptureStore implements CaptureStore {
                         case CaptureEndEvent end -> updateCaptureEndCounters(conn, captureId, end, now);
                         case CaptureStartEvent ignored -> {}
                         case TxBoundaryEvent ignored -> {}
-                        case LockWaitObservedEvent ignored -> {}
+                        case LockWaitObservedEvent w -> {
+                            lockPs.setString(1, captureId);
+                            lockPs.setLong(2, w.eventId());
+                            lockPs.setLong(3, w.pollId());
+                            lockPs.setLong(4, w.waiterConnId());
+                            lockPs.setLong(5, w.blockerConnId());
+                            setNullableLong(lockPs, 6, w.waiterThreadId());
+                            setNullableLong(lockPs, 7, w.blockerThreadId());
+                            setNullableString(lockPs, 8, w.waiterTrxId());
+                            setNullableString(lockPs, 9, w.blockerTrxId());
+                            setNullableString(lockPs, 10, w.lockSchema());
+                            setNullableString(lockPs, 11, w.lockTable());
+                            setNullableString(lockPs, 12, w.lockIndex());
+                            setNullableString(lockPs, 13, w.lockType());
+                            setNullableString(lockPs, 14, w.lockMode());
+                            setNullableString(lockPs, 15, w.lockStatus());
+                            lockPs.addBatch();
+                        }
                     }
                 }
                 reqPs.executeBatch();
                 acqPs.executeBatch();
                 opPs.executeBatch();
                 pollPs.executeBatch();
+                lockPs.executeBatch();
             }
             upsertCheckpoint(conn, captureId, nextByteOffset, lastEventId, now);
         });
@@ -1521,6 +1548,66 @@ public final class SqliteCaptureStore implements CaptureStore {
                     List.copyOf(samples)));
         }
         return enriched;
+    }
+
+    @Override
+    public Optional<LockContentionView> findLocks(String captureId) {
+        return withReader(conn -> {
+            Integer configuredIntervalMs;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT lock_poll_interval_ms FROM capture_runs WHERE capture_id = ?")) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return Optional.empty();
+                    }
+                    int val = rs.getInt(1);
+                    configuredIntervalMs = rs.wasNull() ? null : val;
+                }
+            }
+            List<LockPollSampleRecord> samples = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT poll_id, start_offset_nanos, end_offset_nanos, duration_nanos,
+                           wait_row_count, poll_gap_before, outcome
+                    FROM lock_poll_samples WHERE capture_id = ? ORDER BY start_offset_nanos ASC
+                    """)) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        samples.add(new LockPollSampleRecord(
+                                rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4),
+                                rs.getInt(5), rs.getInt(6) != 0, rs.getString(7)));
+                    }
+                }
+            }
+            List<LockWaitEdgeRecord> edges = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT edge_id, poll_id, waiter_conn_id, blocker_conn_id, waiter_thread_id, blocker_thread_id,
+                           waiter_trx_id, blocker_trx_id, waiter_lease_id, blocker_lease_id,
+                           waiter_mapping_status, blocker_mapping_status,
+                           lock_schema, lock_table, lock_index, lock_type, lock_mode, lock_status
+                    FROM lock_wait_edges WHERE capture_id = ? ORDER BY poll_id ASC, edge_id ASC
+                    """)) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        edges.add(readLockEdge(rs));
+                    }
+                }
+            }
+            Map<Long, String> routeByLease = new HashMap<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT lease_id, route_template FROM connection_leases WHERE capture_id = ? AND route_template IS NOT NULL")) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        routeByLease.put(rs.getLong(1), rs.getString(2));
+                    }
+                }
+            }
+            return Optional.of(io.github.guseoh.scree.analyzer.LockCorrelationEngine
+                    .buildView(configuredIntervalMs, samples, edges, routeByLease));
+        });
     }
 
     @Override

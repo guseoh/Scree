@@ -243,22 +243,8 @@ public final class CaptureAnalyzer {
             }
         }
 
-        // Lock poll samples (must precede lease marking so hasLockWait can be populated)
-        pollEvents.sort(Comparator.comparingLong(LockPollSampleEvent::startOffsetNanos));
+        // Determine configured lock poll interval for gap detection
         int configuredPollMs = (start != null && start.lockPollIntervalMs() != null) ? start.lockPollIntervalMs() : 50;
-        long pollGapThresholdNanos = Math.max(1L, configuredPollMs) * 2L * 1_000_000L;
-        List<LockPollSampleRecord> pollSamples = new ArrayList<>(pollEvents.size());
-        Map<Long, LockPollSampleRecord> pollById = new HashMap<>();
-        LockPollSampleEvent prevPoll = null;
-        for (LockPollSampleEvent p : pollEvents) {
-            boolean gapBefore = prevPoll != null && (p.startOffsetNanos() - prevPoll.endOffsetNanos()) >= pollGapThresholdNanos;
-            LockPollSampleRecord rec = new LockPollSampleRecord(
-                    p.pollId(), p.startOffsetNanos(), p.endOffsetNanos(), p.durationNanos(),
-                    p.waitRowCount(), gapBefore, p.outcome());
-            pollSamples.add(rec);
-            pollById.put(rec.pollId(), rec);
-            prevPoll = p;
-        }
 
         // First pass: build raw leases (without lock wait flag yet) and exclusive time slices
         List<ConnectionLeaseRecord> preliminaryLeases = new ArrayList<>();
@@ -333,26 +319,11 @@ public final class CaptureAnalyzer {
         }
 
         // Correlate lock wait edges to leases by physical session + overlapping poll window
-        List<LockWaitEdgeRecord> lockEdges = new ArrayList<>(lockEvents.size());
-        Set<Long> contendedLeaseIds = new HashSet<>();
-        long edgeSeq = 0L;
-        for (LockWaitObservedEvent w : lockEvents) {
-            LockPollSampleRecord sample = pollById.get(w.pollId());
-            long pollStart = sample != null ? sample.startOffsetNanos() : w.startOffsetNanos();
-            long pollEnd = sample != null ? sample.endOffsetNanos() : w.endOffsetNanos();
-            MatchResult waiterMatch = matchLease(leasesBySession, w.waiterConnId(), pollStart, pollEnd);
-            MatchResult blockerMatch = matchLease(leasesBySession, w.blockerConnId(), pollStart, pollEnd);
-            if (waiterMatch.leaseId() != null) {
-                contendedLeaseIds.add(waiterMatch.leaseId());
-            }
-            lockEdges.add(new LockWaitEdgeRecord(
-                    ++edgeSeq, w.pollId(), w.waiterConnId(), w.blockerConnId(),
-                    w.waiterThreadId(), w.blockerThreadId(), w.waiterTrxId(), w.blockerTrxId(),
-                    waiterMatch.leaseId(), blockerMatch.leaseId(),
-                    waiterMatch.status(), blockerMatch.status(),
-                    w.lockSchema(), w.lockTable(), w.lockIndex(),
-                    w.lockType(), w.lockMode(), w.lockStatus()));
-        }
+        LockCorrelationEngine.CorrelationResult lockCorrelation =
+                LockCorrelationEngine.correlate(pollEvents, lockEvents, leasesBySession, configuredPollMs);
+        List<LockPollSampleRecord> pollSamples = lockCorrelation.pollSamples();
+        List<LockWaitEdgeRecord> lockEdges = lockCorrelation.lockEdges();
+        Set<Long> contendedLeaseIds = lockCorrelation.contendedLeaseIds();
 
         // Finalize leases with hasLockWait flag
         List<ConnectionLeaseRecord> leases = new ArrayList<>(preliminaryLeases.size());

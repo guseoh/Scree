@@ -39,6 +39,7 @@ public final class CaptureSession implements AutoCloseable {
     private final Path eventsPath;
     private final AtomicLong ids = new AtomicLong();
     private final AtomicLong eventIds = new AtomicLong();
+    private final AtomicLong pollIds = new AtomicLong();
     private final AtomicLong state = new AtomicLong(ACCEPTING_BIT);
     private final AtomicLong publishing = new AtomicLong();
     private final AtomicLong observed = new AtomicLong();
@@ -133,6 +134,29 @@ public final class CaptureSession implements AutoCloseable {
 
     long nextEventId() {
         return eventIds.incrementAndGet();
+    }
+
+    long nextPollId() {
+        return pollIds.incrementAndGet();
+    }
+
+    /** Enqueues a background observation (e.g., lock polling) without affecting active JDBC in-flight count. */
+    void recordBackgroundEvent(ScreeEvent event) {
+        if (event == null || (state.get() & ACCEPTING_BIT) == 0L) {
+            return;
+        }
+        publishing.incrementAndGet();
+        try {
+            if ((state.get() & ACCEPTING_BIT) == 0L) {
+                return;
+            }
+            observed.incrementAndGet();
+            if (!queue.offer(event)) {
+                dropped.incrementAndGet();
+            }
+        } finally {
+            publishing.decrementAndGet();
+        }
     }
 
     long now() {
