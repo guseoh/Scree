@@ -8,6 +8,15 @@ import io.github.guseoh.scree.server.control.TargetControlClient;
 import io.github.guseoh.scree.server.control.TargetControlClient.ProxyResponse;
 import io.github.guseoh.scree.server.control.TargetControlClient.TargetStatusResult;
 import io.github.guseoh.scree.server.control.TargetControlClient.TargetUnreachableException;
+import io.github.guseoh.scree.server.http.ApiResponses.CapturesListResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.DeleteCaptureResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.ErrorResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.LeaseDetailResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.OverviewResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.ReindexResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.SqlHotspotsResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.TargetStatusResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.TimelineResponse;
 import io.github.guseoh.scree.server.store.CaptureStore;
 import io.github.guseoh.scree.server.store.StoreModels.CaptureSummaryView;
 import jakarta.servlet.http.HttpServlet;
@@ -16,26 +25,22 @@ import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Stream;
 
-/** Local Web Server REST API servlet mapped to /api/* matching docs/design/api-contract.md. */
+/** Local Web Server REST API servlet mapped to /api/* using typed immutable record DTOs. */
 public final class ScreeApiServlet extends HttpServlet {
+    static final int MAX_REQUEST_BODY_BYTES = 1024 * 1024;
     private static final JsonMapper JSON = new JsonMapper();
 
     private final CaptureStore store;
@@ -55,6 +60,8 @@ public final class ScreeApiServlet extends HttpServlet {
         String path = (pathInfo == null || pathInfo.isEmpty()) ? "/" : pathInfo;
         try {
             route(method, path, req, resp);
+        } catch (BodyTooLargeException e) {
+            writeError(resp, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE, "PAYLOAD_TOO_LARGE", e.getMessage());
         } catch (TargetUnreachableException e) {
             writeError(resp, HttpServletResponse.SC_BAD_GATEWAY, "TARGET_APP_UNREACHABLE", e.getMessage());
         } catch (IllegalArgumentException e) {
@@ -62,30 +69,24 @@ public final class ScreeApiServlet extends HttpServlet {
         } catch (NoSuchElementException e) {
             writeError(resp, HttpServletResponse.SC_NOT_FOUND, "CAPTURE_NOT_FOUND", e.getMessage());
         } catch (IOException e) {
-            writeError(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "CAPTURE_PARSE_FAILED", e.getMessage());
+            System.err.println("[scree-api] I/O error on " + method + " " + path + ": " + e.getMessage());
+            writeError(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "CAPTURE_PARSE_FAILED", "Internal I/O error.");
         } catch (RuntimeException e) {
-            writeError(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "STORAGE_ERROR", e.getMessage());
+            System.err.println("[scree-api] Unexpected error on " + method + " " + path + ": " + e);
+            e.printStackTrace(System.err);
+            writeError(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "STORAGE_ERROR", "Internal server error.");
         }
     }
 
     private void route(String method, String path, HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        // Target & control proxy endpoints
         if ("GET".equals(method) && "/target/status".equals(path)) {
             TargetStatusResult status = targetClient.fetchStatus();
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("connected", status.connected());
-            body.put("controlBaseUrl", status.controlBaseUrl());
-            if (status.status() != null) {
-                body.put("status", status.status());
-            }
-            if (status.error() != null) {
-                body.put("error", status.error());
-            }
-            writeJson(resp, HttpServletResponse.SC_OK, body);
+            writeJson(resp, HttpServletResponse.SC_OK, new TargetStatusResponse(
+                    status.connected(), status.controlBaseUrl(), status.status(), status.error()));
             return;
         }
         if ("PUT".equals(method) && "/target/config".equals(path)) {
-            String raw = readBody(req);
+            String raw = readBoundedBody(req);
             JsonNode root;
             try {
                 root = JSON.readTree(raw);
@@ -93,7 +94,11 @@ public final class ScreeApiServlet extends HttpServlet {
                 writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "Invalid JSON body.");
                 return;
             }
-            String url = root != null && root.hasNonNull("controlBaseUrl") ? root.get("controlBaseUrl").asString() : "";
+            if (root == null || !root.isObject()) {
+                writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "Body must be a JSON object.");
+                return;
+            }
+            String url = root.hasNonNull("controlBaseUrl") ? root.get("controlBaseUrl").asString() : "";
             URI updated;
             try {
                 updated = targetClient.setControlBaseUrl(url);
@@ -102,20 +107,12 @@ public final class ScreeApiServlet extends HttpServlet {
                 return;
             }
             TargetStatusResult status = targetClient.fetchStatus();
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("controlBaseUrl", updated.toString());
-            body.put("connected", status.connected());
-            if (status.status() != null) {
-                body.put("status", status.status());
-            }
-            if (status.error() != null) {
-                body.put("error", status.error());
-            }
-            writeJson(resp, HttpServletResponse.SC_OK, body);
+            writeJson(resp, HttpServletResponse.SC_OK, new TargetStatusResponse(
+                    status.connected(), updated.toString(), status.status(), status.error()));
             return;
         }
         if ("POST".equals(method) && "/captures/start".equals(path)) {
-            ProxyResponse proxy = captureManager.startCapture(readBody(req));
+            ProxyResponse proxy = captureManager.startCapture(readBoundedBody(req));
             writeRawJson(resp, proxy.statusCode(), proxy.body());
             return;
         }
@@ -128,7 +125,7 @@ public final class ScreeApiServlet extends HttpServlet {
             String label = req.getParameter("label");
             String tag = req.getParameter("tag");
             List<CaptureSummaryView> captures = store.listCaptures(label, tag);
-            writeJson(resp, HttpServletResponse.SC_OK, Map.of("captures", captures));
+            writeJson(resp, HttpServletResponse.SC_OK, new CapturesListResponse(captures));
             return;
         }
         if ("GET".equals(method) && "/compare".equals(path)) {
@@ -139,15 +136,20 @@ public final class ScreeApiServlet extends HttpServlet {
                         "INVALID_QUERY_PARAM", "Both 'base' and 'target' query parameters are required.");
                 return;
             }
+            if (!CaptureIdValidator.isValid(base) || !CaptureIdValidator.isValid(target)) {
+                writeError(resp, HttpServletResponse.SC_BAD_REQUEST,
+                        "INVALID_QUERY_PARAM", "Invalid captureId in compare parameters.");
+                return;
+            }
             writeJson(resp, HttpServletResponse.SC_OK, store.compare(base, target));
             return;
         }
 
-        // Capture-scoped routes: /captures/{captureId}[/...]
         String[] segments = splitPath(path);
         if (segments.length >= 2 && "captures".equals(segments[0])) {
-            String captureId = decodeSegment(segments[1]);
-            if (!isSafeCaptureId(captureId)) {
+            // HttpServletRequest.getPathInfo() is already URL-decoded by Tomcat; do not double-decode.
+            String captureId = segments[1];
+            if (!CaptureIdValidator.isValid(captureId)) {
                 writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_QUERY_PARAM", "Invalid captureId.");
                 return;
             }
@@ -172,7 +174,7 @@ public final class ScreeApiServlet extends HttpServlet {
                         writeCaptureNotFound(resp, captureId);
                         return;
                     }
-                    writeJson(resp, HttpServletResponse.SC_OK, ApiResponseMapper.toOverviewPayload(overview.get()));
+                    writeJson(resp, HttpServletResponse.SC_OK, OverviewResponse.from(overview.get()));
                     return;
                 }
                 if ("GET".equals(method) && "timeline".equals(sub)) {
@@ -215,13 +217,21 @@ public final class ScreeApiServlet extends HttpServlet {
         }
         JsonNode root;
         try {
-            root = JSON.readTree(readBody(req));
+            root = JSON.readTree(readBoundedBody(req));
         } catch (RuntimeException invalid) {
             writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "Invalid JSON body.");
             return;
         }
+        if (root == null || !root.isObject()) {
+            writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "Body must be a JSON object.");
+            return;
+        }
         String label = null;
         if (root.has("label") && !root.get("label").isNull()) {
+            if (!root.get("label").isString()) {
+                writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "label must be a string.");
+                return;
+            }
             label = root.get("label").asString().trim();
             if (label.isEmpty()) {
                 writeError(resp, HttpServletResponse.SC_BAD_REQUEST, "INVALID_CAPTURE_CONFIG", "label must not be blank.");
@@ -242,7 +252,7 @@ public final class ScreeApiServlet extends HttpServlet {
             }
         }
         store.updateCaptureMetadata(captureId, label, tags);
-        updateMetaJsonIfPresent(existing.get().eventsPath(), label, tags);
+        captureManager.updateMetaJsonIfPresent(existing.get().eventsPath(), label, tags);
         writeJson(resp, HttpServletResponse.SC_OK, store.findCapture(captureId).orElseThrow());
     }
 
@@ -253,30 +263,21 @@ public final class ScreeApiServlet extends HttpServlet {
             return;
         }
         captureManager.stopTracking(captureId);
+        // Delete on-disk directory first so a Windows file-lock failure doesn't orphan/resurrect the capture.
+        captureManager.deleteCaptureDirectorySafely(existing.get().eventsPath());
         store.deleteCapture(captureId);
-        deleteCaptureDirectorySafely(existing.get().eventsPath(), captureManager.capturesDir());
-        writeJson(resp, HttpServletResponse.SC_OK, Map.of("deleted", true, "captureId", captureId));
+        writeJson(resp, HttpServletResponse.SC_OK, new DeleteCaptureResponse(true, captureId));
     }
 
     private void handleReindex(String captureId, HttpServletResponse resp) throws IOException {
-        Optional<CaptureSummaryView> existing = store.findCapture(captureId);
-        Path eventsPath;
-        if (existing.isPresent() && existing.get().eventsPath() != null && !existing.get().eventsPath().isBlank()) {
-            eventsPath = Path.of(existing.get().eventsPath());
-        } else {
-            eventsPath = captureManager.capturesDir().resolve(captureId).resolve("events.jsonl");
-        }
+        Path eventsPath = resolveEventsPath(captureId, store.findCapture(captureId));
         if (!Files.isRegularFile(eventsPath)) {
             writeCaptureNotFound(resp, captureId);
             return;
         }
         AnalyzedCapture analyzed = store.reindex(captureId, eventsPath);
-        writeJson(resp, HttpServletResponse.SC_OK, Map.of(
-                "captureId", captureId,
-                "status", analyzed.run().status(),
-                "completeness", analyzed.run().completeness(),
-                "totalLeases", analyzed.leases().size()
-        ));
+        writeJson(resp, HttpServletResponse.SC_OK, new ReindexResponse(
+                captureId, analyzed.run().status(), analyzed.run().completeness(), analyzed.leases().size()));
     }
 
     private void handlePerfettoExport(String captureId, HttpServletResponse resp) throws IOException {
@@ -285,7 +286,7 @@ public final class ScreeApiServlet extends HttpServlet {
             writeCaptureNotFound(resp, captureId);
             return;
         }
-        Path eventsPath = Path.of(existing.get().eventsPath());
+        Path eventsPath = resolveEventsPath(captureId, existing);
         if (!Files.isRegularFile(eventsPath)) {
             writeError(resp, HttpServletResponse.SC_NOT_FOUND, "CAPTURE_NOT_FOUND",
                     "Raw events.jsonl not found for capture '" + captureId + "'.");
@@ -298,6 +299,13 @@ public final class ScreeApiServlet extends HttpServlet {
         resp.setContentType("application/json");
         resp.setHeader("Content-Disposition", "attachment; filename=\"scree-" + captureId + "-perfetto.json\"");
         resp.getWriter().write(json);
+    }
+
+    private Path resolveEventsPath(String captureId, Optional<CaptureSummaryView> existing) {
+        if (existing.isPresent() && existing.get().eventsPath() != null && !existing.get().eventsPath().isBlank()) {
+            return Path.of(existing.get().eventsPath());
+        }
+        return captureManager.capturesDir().resolve(captureId).resolve("events.jsonl");
     }
 
     private void handleTimeline(String captureId, HttpServletRequest req, HttpServletResponse resp) throws IOException {
@@ -314,7 +322,7 @@ public final class ScreeApiServlet extends HttpServlet {
             writeCaptureNotFound(resp, captureId);
             return;
         }
-        writeJson(resp, HttpServletResponse.SC_OK, ApiResponseMapper.toTimelinePayload(view.get()));
+        writeJson(resp, HttpServletResponse.SC_OK, TimelineResponse.from(view.get()));
     }
 
     private void handleLeaseDetail(String captureId, String leaseIdSegment, HttpServletResponse resp) throws IOException {
@@ -334,7 +342,7 @@ public final class ScreeApiServlet extends HttpServlet {
                     "Lease '" + leaseId + "' does not exist in capture '" + captureId + "'.");
             return;
         }
-        writeJson(resp, HttpServletResponse.SC_OK, ApiResponseMapper.toLeaseDetailPayload(detail.get()));
+        writeJson(resp, HttpServletResponse.SC_OK, LeaseDetailResponse.from(detail.get()));
     }
 
     private void handleSqlHotspots(String captureId, HttpServletRequest req, HttpServletResponse resp) throws IOException {
@@ -344,66 +352,11 @@ public final class ScreeApiServlet extends HttpServlet {
             return;
         }
         String sortBy = req.getParameter("sortBy");
-        int threshold = parseOptionalInt(req.getParameter("nPlusOneThreshold"), "nPlusOneThreshold", 5);
+        int threshold = parseOptionalInt(req.getParameter("nPlusOneThreshold"), "nPlusOneThreshold",
+                CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
         var hotspots = store.findSqlHotspots(captureId, sortBy, threshold);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("sqlFingerprintMode", capture.get().sqlFingerprintMode());
-        body.put("hotspots", hotspots);
-        writeJson(resp, HttpServletResponse.SC_OK, body);
-    }
-
-    private static void updateMetaJsonIfPresent(String eventsPathRaw, String label, List<String> tags) {
-        if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
-            return;
-        }
-        Path eventsPath = Path.of(eventsPathRaw);
-        Path parent = eventsPath.getParent();
-        if (parent == null) {
-            return;
-        }
-        Path metaPath = parent.resolve("meta.json");
-        if (!Files.isRegularFile(metaPath)) {
-            return;
-        }
-        try {
-            JsonNode existing = JSON.readTree(Files.readString(metaPath, StandardCharsets.UTF_8));
-            Map<String, Object> updated = new LinkedHashMap<>();
-            existing.properties().forEach(e -> updated.put(e.getKey(), e.getValue()));
-            if (label != null) {
-                updated.put("label", label);
-            }
-            if (tags != null) {
-                updated.put("tags", tags);
-            }
-            Path tmp = parent.resolve("meta.json.tmp");
-            Files.writeString(tmp, JSON.writeValueAsString(updated), StandardCharsets.UTF_8);
-            try {
-                Files.move(tmp, metaPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException fallback) {
-                Files.move(tmp, metaPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException | RuntimeException ignored) {
-            // Keep SQLite metadata authoritative even if meta.json cannot be rewritten.
-        }
-    }
-
-    private static void deleteCaptureDirectorySafely(String eventsPathRaw, Path capturesRoot) throws IOException {
-        if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
-            return;
-        }
-        Path parent = Path.of(eventsPathRaw).toAbsolutePath().normalize().getParent();
-        Path root = capturesRoot.toAbsolutePath().normalize();
-        if (parent == null || !Files.exists(parent)) {
-            return;
-        }
-        if (!parent.startsWith(root) || parent.equals(root)) {
-            return;
-        }
-        try (Stream<Path> walk = Files.walk(parent)) {
-            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(p);
-            }
-        }
+        writeJson(resp, HttpServletResponse.SC_OK,
+                new SqlHotspotsResponse(capture.get().sqlFingerprintMode(), hotspots));
     }
 
     private static String[] splitPath(String path) {
@@ -412,15 +365,6 @@ public final class ScreeApiServlet extends HttpServlet {
             return new String[0];
         }
         return trimmed.split("/");
-    }
-
-    private static String decodeSegment(String raw) {
-        return URLDecoder.decode(raw, StandardCharsets.UTF_8);
-    }
-
-    private static boolean isSafeCaptureId(String id) {
-        return id != null && !id.isBlank()
-                && !id.contains("..") && !id.contains("/") && !id.contains("\\") && id.indexOf('\0') < 0;
     }
 
     private static Long parseOptionalLong(String raw, String name) {
@@ -445,8 +389,20 @@ public final class ScreeApiServlet extends HttpServlet {
         }
     }
 
-    private static String readBody(HttpServletRequest req) throws IOException {
-        return new String(req.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    private static String readBoundedBody(HttpServletRequest req) throws IOException {
+        InputStream in = req.getInputStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            total += n;
+            if (total > MAX_REQUEST_BODY_BYTES) {
+                throw new BodyTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes.");
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     private void writeCaptureNotFound(HttpServletResponse resp, String captureId) throws IOException {
@@ -455,7 +411,7 @@ public final class ScreeApiServlet extends HttpServlet {
     }
 
     private static void writeError(HttpServletResponse resp, int status, String code, String message) throws IOException {
-        writeJson(resp, status, ApiResponseMapper.toErrorPayload(code, message, Map.of()));
+        writeJson(resp, status, ErrorResponse.of(code, message));
     }
 
     private static void writeJson(HttpServletResponse resp, int status, Object body) throws IOException {
@@ -467,5 +423,11 @@ public final class ScreeApiServlet extends HttpServlet {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json");
         resp.getWriter().write(json == null ? "{}" : json);
+    }
+
+    private static final class BodyTooLargeException extends RuntimeException {
+        BodyTooLargeException(String message) {
+            super(message);
+        }
     }
 }

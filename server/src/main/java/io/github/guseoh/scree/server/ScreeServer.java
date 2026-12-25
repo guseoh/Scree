@@ -55,35 +55,42 @@ public final class ScreeServer implements AutoCloseable {
         Path capturesDir = homeDir.resolve("captures");
         Files.createDirectories(capturesDir);
 
-        SqliteCaptureStore store = new SqliteCaptureStore(dbPath);
-        store.initialize();
-        LiveStreamHub hub = new LiveStreamHub(store);
-        TargetControlClient targetClient = new TargetControlClient(config.targetControlBaseUrl());
-        LiveCaptureManager captureManager = new LiveCaptureManager(
-                store, targetClient, hub, capturesDir, config.liveTickInterval());
-        captureManager.discoverExistingCaptures();
-
-        Path tomcatBase = Files.createTempDirectory("scree-tomcat-");
-        Path docBase = tomcatBase.resolve("docbase");
-        Files.createDirectories(docBase);
-
-        Tomcat tomcat = new Tomcat();
-        tomcat.setBaseDir(tomcatBase.toString());
-        Connector connector = new Connector("org.apache.coyote.http11.Http11NioProtocol");
-        connector.setPort(config.port());
-        connector.setProperty("address", config.host());
-        tomcat.setConnector(connector);
-
-        Context ctx = tomcat.addContext("", docBase.toString());
-        ctx.addServletContainerInitializer(new WsSci(), Set.of());
-
-        Tomcat.addServlet(ctx, "screeApi", new ScreeApiServlet(store, targetClient, captureManager));
-        ctx.addServletMappingDecoded("/api/*", "screeApi");
-
-        Tomcat.addServlet(ctx, "staticUi", new StaticUiServlet(config.uiDir()));
-        ctx.addServletMappingDecoded("/", "staticUi");
+        SqliteCaptureStore store = null;
+        LiveStreamHub hub = null;
+        TargetControlClient targetClient = null;
+        LiveCaptureManager captureManager = null;
+        Path tomcatBase = null;
+        Tomcat tomcat = null;
 
         try {
+            store = new SqliteCaptureStore(dbPath);
+            store.initialize();
+            hub = new LiveStreamHub(store);
+            targetClient = new TargetControlClient(config.targetControlBaseUrl());
+            captureManager = new LiveCaptureManager(
+                    store, targetClient, hub, capturesDir, config.liveTickInterval());
+            captureManager.discoverExistingCaptures();
+
+            tomcatBase = Files.createTempDirectory("scree-tomcat-");
+            Path docBase = tomcatBase.resolve("docbase");
+            Files.createDirectories(docBase);
+
+            tomcat = new Tomcat();
+            tomcat.setBaseDir(tomcatBase.toString());
+            Connector connector = new Connector("org.apache.coyote.http11.Http11NioProtocol");
+            connector.setPort(config.port());
+            connector.setProperty("address", config.host());
+            tomcat.setConnector(connector);
+
+            Context ctx = tomcat.addContext("", docBase.toString());
+            ctx.addServletContainerInitializer(new WsSci(), Set.of());
+
+            Tomcat.addServlet(ctx, "screeApi", new ScreeApiServlet(store, targetClient, captureManager));
+            ctx.addServletMappingDecoded("/api/*", "screeApi");
+
+            Tomcat.addServlet(ctx, "staticUi", new StaticUiServlet(config.uiDir()));
+            ctx.addServletMappingDecoded("/", "staticUi");
+
             tomcat.start();
             ServletContext servletContext = ctx.getServletContext();
             ServerContainer serverContainer = (ServerContainer) servletContext.getAttribute(
@@ -96,21 +103,17 @@ public final class ScreeServer implements AutoCloseable {
                     .build();
             endpointConfig.getUserProperties().put(LiveCaptureWebSocketEndpoint.HUB_PROPERTY, hub);
             serverContainer.addEndpoint(endpointConfig);
+
+            return new ScreeServer(config, tomcat, tomcatBase, store, hub, targetClient, captureManager);
         } catch (Exception e) {
-            try {
-                tomcat.stop();
-                tomcat.destroy();
-            } catch (LifecycleException suppressed) {
-                e.addSuppressed(suppressed);
-            }
+            stopAndDestroyTomcat(tomcat);
             deleteRecursively(tomcatBase);
-            captureManager.close();
-            hub.close();
-            store.close();
+            closeQuietly(captureManager);
+            closeQuietly(targetClient);
+            closeQuietly(hub);
+            closeQuietly(store);
             throw new IOException("Failed to start ScreeServer", e);
         }
-
-        return new ScreeServer(config, tomcat, tomcatBase, store, hub, targetClient, captureManager);
     }
 
     public int port() {
@@ -147,16 +150,39 @@ public final class ScreeServer implements AutoCloseable {
 
     @Override
     public void close() {
-        liveCaptureManager.close();
-        liveStreamHub.close();
+        closeQuietly(liveCaptureManager);
+        closeQuietly(targetClient);
+        closeQuietly(liveStreamHub);
+        stopAndDestroyTomcat(tomcat);
+        closeQuietly(store);
+        deleteRecursively(tomcatBaseDir);
+    }
+
+    private static void stopAndDestroyTomcat(Tomcat tomcat) {
+        if (tomcat == null) {
+            return;
+        }
         try {
             tomcat.stop();
+        } catch (LifecycleException ignored) {
+            // Proceed to destroy even if stop failed.
+        }
+        try {
             tomcat.destroy();
         } catch (LifecycleException ignored) {
-            // Best-effort shutdown.
+            // Best-effort cleanup.
         }
-        store.close();
-        deleteRecursively(tomcatBaseDir);
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (Exception ignored) {
+            // Best-effort cleanup.
+        }
     }
 
     private static void deleteRecursively(Path dir) {

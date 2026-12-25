@@ -79,9 +79,10 @@ class LiveTickAggregatorTest {
                 AnalyzedCapture analyzed = CaptureAnalyzer.analyze(events, 5);
                 agg.onComplete(analyzed);
 
-                // Wait for virtual sender thread to deliver all frames.
+                // Wait for virtual sender thread to deliver through CAPTURE_COMPLETED.
                 long deadline = System.currentTimeMillis() + 3_000L;
-                while (received.size() < 5 && System.currentTimeMillis() < deadline) {
+                while (received.stream().noneMatch(s -> s.contains("CAPTURE_COMPLETED"))
+                        && System.currentTimeMillis() < deadline) {
                     Thread.sleep(20);
                 }
 

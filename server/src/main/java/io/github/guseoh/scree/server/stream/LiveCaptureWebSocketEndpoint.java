@@ -1,5 +1,6 @@
 package io.github.guseoh.scree.server.stream;
 
+import io.github.guseoh.scree.server.http.CaptureIdValidator;
 import jakarta.websocket.CloseReason;
 import jakarta.websocket.Endpoint;
 import jakarta.websocket.EndpointConfig;
@@ -15,9 +16,9 @@ public final class LiveCaptureWebSocketEndpoint extends Endpoint {
     public void onOpen(Session session, EndpointConfig config) {
         LiveStreamHub hub = (LiveStreamHub) config.getUserProperties().get(HUB_PROPERTY);
         String captureId = session.getPathParameters().get("captureId");
-        if (hub == null || captureId == null || captureId.isBlank()) {
+        if (hub == null || !CaptureIdValidator.isValid(captureId)) {
             try {
-                session.close(new CloseReason(CloseReason.CloseCodes.CANNOT_ACCEPT, "Missing captureId"));
+                session.close(new CloseReason(CloseReason.CloseCodes.CANNOT_ACCEPT, "Invalid captureId"));
             } catch (Exception ignored) {
                 // Best-effort close.
             }

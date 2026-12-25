@@ -192,19 +192,52 @@ class ScreeServerIntegrationTest {
                 assertEquals(200, reindexResp.statusCode());
                 assertEquals("COMPLETE", JSON.readTree(reindexResp.body()).get("completeness").asString());
 
-                // 5. Error contracts
+                // 5. Error contracts & security guards
                 assertEquals(404, get(client, api + "/captures/missing-id/overview").statusCode());
                 assertEquals(404, get(client, api + "/captures/" + cap1 + "/leases/99999").statusCode());
                 assertEquals(400, get(client, api + "/compare?base=" + cap1).statusCode());
                 assertEquals(409, post(client, api + "/captures/stop", "").statusCode());
+                assertEquals(400, get(client, api + "/captures/bad%20id/overview").statusCode());
+                assertEquals(413, put(client, api + "/target/config",
+                        "{\"controlBaseUrl\":\"" + "a".repeat(1024 * 1024 + 32) + "\"}").statusCode());
 
-                // 6. Delete capture & verify directory removal
+                // 6. Verify startup discovery + reindex preserves events_path (Perfetto + Delete succeed)
+                String discoveredId = "discovered-cap-1";
+                Path discoveredDir = capturesDir.resolve(discoveredId);
+                Files.createDirectories(discoveredDir);
+                Files.copy(capturesDir.resolve(cap2).resolve("events.jsonl"), discoveredDir.resolve("events.jsonl"));
+                assertEquals(1, server.liveCaptureManager().discoverExistingCaptures());
+                assertEquals(200, get(client, api + "/captures/" + discoveredId + "/export/perfetto").statusCode());
+                assertEquals(200, delete(client, api + "/captures/" + discoveredId).statusCode());
+                assertFalse(Files.exists(discoveredDir));
+
+                // 7. Non-JSON 200 target status returns connected=false cleanly (not 500)
+                HttpServer htmlTarget = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                htmlTarget.createContext("/internal/scree/status", ex -> {
+                    byte[] body = "<html>not json</html>".getBytes(StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, body.length);
+                    ex.getResponseBody().write(body);
+                    ex.close();
+                });
+                htmlTarget.start();
+                try {
+                    HttpResponse<String> htmlResp = put(client, api + "/target/config",
+                            "{\"controlBaseUrl\":\"http://127.0.0.1:" + htmlTarget.getAddress().getPort() + "/internal/scree\"}");
+                    assertEquals(200, htmlResp.statusCode());
+                    assertFalse(JSON.readTree(htmlResp.body()).get("connected").asBoolean());
+                    // Restore original target for step 8
+                    put(client, api + "/target/config", "{\"controlBaseUrl\":\"" + targetUrl + "\"}");
+                } finally {
+                    htmlTarget.stop(0);
+                }
+
+                // 8. Delete capture & verify directory removal
                 HttpResponse<String> delResp = delete(client, api + "/captures/" + cap2);
                 assertEquals(200, delResp.statusCode());
                 assertFalse(Files.exists(capturesDir.resolve(cap2)));
                 assertEquals(404, get(client, api + "/captures/" + cap2 + "/overview").statusCode());
 
-                // 7. Stop target -> verify 502 TARGET_APP_UNREACHABLE
+                // 9. Stop target -> verify 502 TARGET_APP_UNREACHABLE
                 targetServer.stop(0);
                 HttpResponse<String> unreachable = post(client, api + "/captures/start", "{}");
                 assertEquals(502, unreachable.statusCode());
