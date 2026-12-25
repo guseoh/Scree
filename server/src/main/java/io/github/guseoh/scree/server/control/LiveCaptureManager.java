@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -222,8 +221,17 @@ public final class LiveCaptureManager implements AutoCloseable {
             return;
         }
         Path eventsPath = Path.of(eventsPathRaw).toAbsolutePath().normalize();
-        if (!eventsPath.startsWith(capturesDir)) {
-            return;
+        try {
+            Path realRoot = Files.exists(capturesDir) ? capturesDir.toRealPath() : capturesDir;
+            Path realEvents = Files.exists(eventsPath) ? eventsPath.toRealPath() : eventsPath;
+            if (!realEvents.startsWith(realRoot)) {
+                return;
+            }
+            eventsPath = realEvents;
+        } catch (IOException e) {
+            if (!eventsPath.startsWith(capturesDir)) {
+                return;
+            }
         }
         Path parent = eventsPath.getParent();
         if (parent == null) {
@@ -248,10 +256,12 @@ public final class LiveCaptureManager implements AutoCloseable {
             Files.writeString(tmp, JSON.writeValueAsString(updated), StandardCharsets.UTF_8);
             try {
                 Files.move(tmp, metaPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException fallback) {
+            } catch (IOException atomicFallback) {
+                // On Windows NTFS, transient sharing/move errors can fail ATOMIC_MOVE; fall back cleanly.
                 Files.move(tmp, metaPath, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | RuntimeException err) {
+            System.err.println("[scree-server] Failed to update meta.json at " + metaPath + ": " + err.getMessage());
             if (tmp != null) {
                 try {
                     Files.deleteIfExists(tmp);
