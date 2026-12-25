@@ -1,6 +1,6 @@
 # 개발 상태
 
-**현재** Phase 4 · WebSocket `LIVE_TICK` & `scree-ui` 웹 UI 확대 MVP 구현 완료 (Phase 5 `scree-spring-boot-starter` 착수 대기)
+**현재** Phase 5 · `scree-spring-boot-starter` & JPA/Hibernate/OSIV 구현·로컬 검증 완료 (원격 CI 검증 진행 예정)
 
 | Phase | 목표 | 개발 | 검증 | 해설 글 (`docs/guides/`) |
 | --- | --- | --- | --- | --- |
@@ -9,7 +9,7 @@
 | **Phase 2 · Ingest · SQLite WAL · Analyzer** | `JsonlTailIngester`, SQLite WAL 스키마/인덱스, 배타적 시간 분해, SQL/N+1, Compare | VERIFIED | PASSED · 로컬 빌드·단위/E2E 26건 및 원격 CI(MySQL 8.4.9 통합 포함) | [phase-02-storage-and-attribution.md](../guides/phase-02-storage-and-attribution.md) |
 | **Phase 3 · MySQL 락 폴링 & 상관관계** | Performance Schema 폴러, Blocker/Waiter ↔ Lease 매핑 | VERIFIED | PASSED · 로컬 빌드·단위 28건 및 원격 CI(MySQL 8.4.9 통합 8건 포함) | [phase-03-mysql-lock-correlation.md](../guides/phase-03-mysql-lock-correlation.md) |
 | **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | VERIFIED | PASSED · 로컬 Java 31건 + UI Vitest 5건/빌드 + 원격 CI(MySQL 8.4.9 통합 포함) | [phase-04-realtime-streaming-and-ui.md](../guides/phase-04-realtime-streaming-and-ui.md) |
-| **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | TODO | NOT_RUN | `phase-05-spring-starter-and-osiv.md` |
+| **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | IMPLEMENTED | PASSED(로컬 48건) · 원격 CI 대기 | [phase-05-spring-starter-and-osiv.md](../guides/phase-05-spring-starter-and-osiv.md) |
 | **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | TODO | NOT_RUN | `phase-06-experiments-and-benchmark.md` |
 
 개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다.
@@ -43,13 +43,14 @@
 | Phase 3 원격 CI (MySQL 8.4.9 락 경합 8건 포함) | PASSED | [CI 51693464335](https://github.com/guseoh/Scree/actions/runs/51693464335) — `ubuntu-latest`(1m32s) · `windows-latest`(1m13s) 통과. |
 | Phase 4 로컬 풀스택 빌드·테스트 | PASSED | `:server:test` 7건(REST 15종 + WS `SNAPSHOT`/`LIVE_TICK`/`ALERT`/`RESYNC`/`CAPTURE_COMPLETED` + 백프레셔 포함, 총 Java 31건) 및 `ui/` `tsc --noEmit` · Vitest 5건 · Vite 빌드 통과. [검증 결과](../../results/phase-04.md) |
 | Phase 4 원격 CI (UI + MySQL 8.4.9 통합 포함) | PASSED | [CI 51721860877](https://github.com/guseoh/Scree/actions/runs/51721860877) — `ubuntu-latest`(1m33s) · `windows-latest`(1m46s) 통과. |
+| Phase 5 로컬 풀스택 빌드·단위/H2 OSIV 테스트 | PASSED | `.\gradlew.bat --no-daemon build :testbed:compileIntegrationTestJava` (`BUILD SUCCESSFUL in 1m 9s`, Java 총 48건: core 7, capture 16, analyzer 10, server 7, starter 8). 로컬 Docker 미기동으로 실제 MySQL 8.4.9 통합 테스트는 원격 CI에서 검증 예정. [검증 결과](../../results/phase-05.md) |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
 ## 인계
 
-Phase 4 PR 병합 후 **Phase 5 (`scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV)**로 진행한다.
+Phase 5 PR 병합 후 **Phase 6 (공학 실험 · 벤치마크 · PawCycle 실전 적용)**으로 진행한다.
 
-1. `scree-spring-boot-starter` 모듈 추가 (`DataSource` `BeanPostProcessor`, `CaptureControlFilter`·`CaptureRequestFilter`·`CaptureController` 자동 설정)
-2. `JpaTransactionManager` 트랜잭션 경계·Hibernate flush / OSIV 연장 구간 실제 Spring Boot 앱 검증
-3. `results/phase-05.md` 및 `docs/guides/phase-05-spring-starter-and-osiv.md` 작성
+1. 외부 I/O, 핫 로우 락, N+1 vs Fetch Join(Before-After), OSIV ON/OFF, 풀 크기 및 자체 오버헤드 실험
+2. 재현 스크립트(`experiments/`) 및 실측 증거(`results/phase-06.md`) 정리
+3. `docs/guides/phase-06-experiments-and-benchmark.md` 작성

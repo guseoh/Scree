@@ -4,6 +4,8 @@ import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.core.event.TxBoundaryEvent;
 import org.springframework.transaction.TransactionExecution;
 import org.springframework.transaction.TransactionExecutionListener;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -67,9 +69,31 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
             ActiveTx active = peekMatching(transaction);
             if (active != null && active.session != null) {
                 emitBoundary(active, "AFTER_BEGIN", null, true);
+                registerSuspensionSynchronization(active.session, transaction);
             }
         } else {
             finish(transaction, "AFTER_BEGIN", failure);
+        }
+    }
+
+    private static void registerSuspensionSynchronization(CaptureSession session, TransactionExecution transaction) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        try {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void suspend() {
+                    session.context.suspendTransaction(transaction);
+                }
+
+                @Override
+                public void resume() {
+                    session.context.resumeTransaction(transaction);
+                }
+            });
+        } catch (IllegalStateException ignored) {
+            // Never disrupt user transaction execution if synchronization state changes unexpectedly.
         }
     }
 

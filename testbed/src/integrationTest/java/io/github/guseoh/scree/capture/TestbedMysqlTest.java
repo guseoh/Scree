@@ -4,6 +4,7 @@ import com.mysql.cj.jdbc.JdbcConnection;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.core.event.SqlFingerprintMode;
 import io.github.guseoh.scree.server.ingest.JsonlTailIngester;
 import io.github.guseoh.scree.server.store.SqliteCaptureStore;
@@ -26,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
+import javax.sql.DataSource;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -164,7 +166,9 @@ class TestbedMysqlTest {
     void failedBeginAndNextRequestOnTheSameThreadHaveSeparateContexts() throws Exception {
         Path file = temp.resolve("failed-begin.jsonl");
         try (ConfigurableApplicationContext app = startApp(file)) {
-            HikariDataSource pool = app.getBean(HikariDataSource.class);
+            DataSource ds = app.getBean(DataSource.class);
+            assertInstanceOf(InstrumentedDataSource.class, ds);
+            HikariDataSource pool = ds.unwrap(HikariDataSource.class);
             try (Connection held = pool.getConnection()) {
                 assertEquals(500, request(app, "/entries/1", null).statusCode());
             }
@@ -481,6 +485,136 @@ class TestbedMysqlTest {
         assertEquals(1142, sample.path("error").path("vendorCode").asInt());
         assertFalse(Files.readString(eventsPath).contains("denied to user"));
         assertEquals("SUCCESS", one(events, "JDBC_EXECUTE").path("outcome").asString());
+    }
+
+    @Test
+    void starterAutoInstrumentsJpaOsivOnVsOffAndHibernateFlushAgainstMysql() throws Exception {
+        // 1. OSIV ON: single lease extends across post-commit delay and lazy SELECT with null txId
+        Path osivOnDir = temp.resolve("mysql-osiv-on");
+        try (ConfigurableApplicationContext app = startDynamicAppWithOsiv(osivOnDir, true, 1)) {
+            DataSource ds = app.getBean(DataSource.class);
+            assertInstanceOf(InstrumentedDataSource.class, ds);
+
+            HttpResponse<String> s1 = postJson(app, "/internal/scree/captures/start",
+                    "{\"label\":\"mysql-osiv-on\",\"sqlFingerprintMode\":\"NORMALIZED\"}");
+            assertEquals(202, s1.statusCode());
+            Path eventsOn = Path.of(JSON.readTree(s1.body()).path("eventsPath").asString());
+
+            HttpResponse<String> resp = request(app, "/jpa/orders/1/osiv-lazy?delayMs=45", null);
+            assertEquals(200, resp.statusCode(), resp.body());
+            assertEquals("2", resp.body());
+
+            HttpResponse<String> stopOn = postJson(app, "/internal/scree/captures/stop", "");
+            assertEquals(200, stopOn.statusCode());
+            assertEquals("COMPLETE", JSON.readTree(stopOn.body()).path("completeness").asString());
+
+            AnalyzedCapture analyzedOn = CaptureAnalyzer.analyzeFile(eventsOn);
+            assertTrue(analyzedOn.transactions().stream().allMatch(t -> "JPA".equals(t.managerType())));
+            AnalyzedCapture.ConnectionLeaseRecord leaseOn = analyzedOn.leases().getFirst();
+            assertTrue(leaseOn.osivExtended(), "OSIV ON must mark lease extended after commit on MySQL");
+            assertTrue(analyzedOn.jdbcOperations().stream()
+                    .anyMatch(op -> op.leaseId() == leaseOn.leaseId()
+                            && "JDBC_EXECUTE".equals(op.category())
+                            && op.transactionId() == null),
+                    "Expected lazy SELECT with null transactionId after commit");
+            assertEquals(leaseOn.durationNanos(),
+                    analyzedOn.timeSlices().stream()
+                            .filter(s -> s.leaseId() == leaseOn.leaseId())
+                            .mapToLong(AnalyzedCapture.LeaseTimeSliceRecord::durationNanos)
+                            .sum());
+        }
+
+        // 2. OSIV OFF: fetch-join releases before delay, dirty-check flush emits UPDATE, N+1 repeats SELECT
+        Path osivOffDir = temp.resolve("mysql-osiv-off");
+        try (ConfigurableApplicationContext app = startDynamicAppWithOsiv(osivOffDir, false, 1)) {
+            HttpResponse<String> sFetch = postJson(app, "/internal/scree/captures/start",
+                    "{\"label\":\"mysql-osiv-off-fetch\",\"sqlFingerprintMode\":\"NORMALIZED\"}");
+            assertEquals(202, sFetch.statusCode());
+            Path fetchEvents = Path.of(JSON.readTree(sFetch.body()).path("eventsPath").asString());
+
+            HttpResponse<String> fetchResp = request(app, "/jpa/orders/1/fetch-join?delayMs=50", null);
+            assertEquals(200, fetchResp.statusCode(), fetchResp.body());
+            assertEquals("2", fetchResp.body());
+            assertEquals("COMPLETE", JSON.readTree(postJson(app, "/internal/scree/captures/stop", "").body())
+                    .path("completeness").asString());
+
+            AnalyzedCapture fetchAnalyzed = CaptureAnalyzer.analyzeFile(fetchEvents);
+            AnalyzedCapture.ConnectionLeaseRecord fetchLease = fetchAnalyzed.leases().getFirst();
+            assertFalse(fetchLease.osivExtended());
+            AnalyzedCapture.HttpRequestRecord fetchReq = fetchAnalyzed.requests().getFirst();
+            long postLeaseGapNanos = fetchReq.endOffsetNanos() - fetchLease.endOffsetNanos();
+            assertTrue(postLeaseGapNanos >= Duration.ofMillis(40).toNanos(),
+                    "OSIV OFF lease must close before 50ms post-tx controller delay (gap=" + postLeaseGapNanos + "ns)");
+
+            // Dirty-check flush UPDATE
+            HttpResponse<String> sFlush = postJson(app, "/internal/scree/captures/start",
+                    "{\"label\":\"mysql-dirty-flush\",\"sqlFingerprintMode\":\"NORMALIZED\"}");
+            assertEquals(202, sFlush.statusCode());
+            Path flushEvents = Path.of(JSON.readTree(sFlush.body()).path("eventsPath").asString());
+            assertEquals(200, request(app, "/jpa/orders/2/status", "SHIPPED").statusCode());
+            assertEquals("COMPLETE", JSON.readTree(postJson(app, "/internal/scree/captures/stop", "").body())
+                    .path("completeness").asString());
+            AnalyzedCapture flushAnalyzed = CaptureAnalyzer.analyzeFile(flushEvents);
+            assertTrue(flushAnalyzed.jdbcOperations().stream()
+                    .anyMatch(op -> "JDBC_EXECUTE".equals(op.category()) && "UPDATE".equals(op.sqlKind())));
+
+            // N+1 detection on seeded 3 orders
+            HttpResponse<String> sN1 = postJson(app, "/internal/scree/captures/start",
+                    "{\"label\":\"mysql-n-plus-one\",\"sqlFingerprintMode\":\"NORMALIZED\"}");
+            assertEquals(202, sN1.statusCode());
+            Path n1Events = Path.of(JSON.readTree(sN1.body()).path("eventsPath").asString());
+            HttpResponse<String> n1Resp = request(app, "/jpa/orders/n-plus-one", null);
+            assertEquals(200, n1Resp.statusCode(), n1Resp.body());
+            assertEquals("4", n1Resp.body());
+            assertEquals("COMPLETE", JSON.readTree(postJson(app, "/internal/scree/captures/stop", "").body())
+                    .path("completeness").asString());
+            AnalyzedCapture n1Analyzed = CaptureAnalyzer.analyzeFile(n1Events, 3);
+            assertTrue(n1Analyzed.overview().nPlusOneSuspectedLeases() >= 1,
+                    "Expected N+1 hotspot detection for 3 repeated lazy item selects");
+        }
+    }
+
+    @Test
+    void starterPreservesRequiresNewTransactionBoundariesOnMysql() throws Exception {
+        Path capturesDir = temp.resolve("mysql-requires-new");
+        try (ConfigurableApplicationContext app = startDynamicAppWithOsiv(capturesDir, false, 2)) {
+            HttpResponse<String> start = postJson(app, "/internal/scree/captures/start",
+                    "{\"label\":\"mysql-requires-new\",\"sqlFingerprintMode\":\"NORMALIZED\"}");
+            assertEquals(202, start.statusCode());
+            Path eventsPath = Path.of(JSON.readTree(start.body()).path("eventsPath").asString());
+
+            HttpResponse<String> resp = request(app, "/jpa/orders/3/requires-new", "AUDITED");
+            assertEquals(200, resp.statusCode(), resp.body());
+
+            HttpResponse<String> stop = postJson(app, "/internal/scree/captures/stop", "");
+            assertEquals(200, stop.statusCode());
+            assertEquals("COMPLETE", JSON.readTree(stop.body()).path("completeness").asString());
+
+            AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(eventsPath);
+            assertEquals(2, analyzed.transactions().size(), "REQUIRES_NEW must record 2 JPA transactions");
+            assertEquals(2, analyzed.leases().size(), "REQUIRES_NEW must acquire 2 physical leases");
+            assertTrue(analyzed.transactions().stream().allMatch(t -> "JPA".equals(t.managerType())));
+            assertTrue(analyzed.transactions().stream().allMatch(t -> "COMMITTED".equals(t.outcome())));
+
+            long outerTxId = analyzed.transactions().getFirst().transactionId();
+            assertTrue(analyzed.jdbcOperations().stream()
+                    .anyMatch(op -> "UPDATE".equals(op.sqlKind())
+                            && Long.valueOf(outerTxId).equals(op.transactionId())),
+                    "Outer UPDATE after inner REQUIRES_NEW commit must keep outer transactionId");
+        }
+    }
+
+    private static ConfigurableApplicationContext startDynamicAppWithOsiv(Path capturesDir, boolean osiv, int poolSize) {
+        List<String> properties = List.of(
+                "server.port=0", "server.address=127.0.0.1", "server.tomcat.threads.max=2",
+                "server.tomcat.threads.min-spare=1", "spring.main.banner-mode=off", "spring.sql.init.mode=always",
+                "spring.datasource.url=" + MYSQL.getJdbcUrl(), "spring.datasource.username=" + MYSQL.getUsername(),
+                "spring.datasource.password=" + MYSQL.getPassword(),
+                "spring.datasource.hikari.maximum-pool-size=" + poolSize,
+                "spring.jpa.open-in-view=" + osiv,
+                "scree.control.enabled=true",
+                "scree.captures.dir=" + capturesDir);
+        return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
     }
 
     private static void ensureLockTestRow(int id) throws SQLException {
