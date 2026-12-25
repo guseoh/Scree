@@ -100,6 +100,7 @@ public final class ScreeServer implements AutoCloseable {
             }
             ServerEndpointConfig endpointConfig = ServerEndpointConfig.Builder
                     .create(LiveCaptureWebSocketEndpoint.class, LiveCaptureWebSocketEndpoint.PATH)
+                    .configurator(new LiveCaptureWebSocketEndpoint.LoopbackConfigurator())
                     .build();
             endpointConfig.getUserProperties().put(LiveCaptureWebSocketEndpoint.HUB_PROPERTY, hub);
             serverContainer.addEndpoint(endpointConfig);

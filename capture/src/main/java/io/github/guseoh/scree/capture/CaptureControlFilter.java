@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -84,6 +85,11 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
         if (hasProxyHeaders(request) || !isLoopback(request.getRemoteAddr())) {
             writeError(response, HttpServletResponse.SC_FORBIDDEN,
                     "LOCALHOST_ONLY", "Scree control endpoint accepts direct loopback requests only.");
+            return;
+        }
+        if (!isAllowedBrowserOrigin(request)) {
+            writeError(response, HttpServletResponse.SC_FORBIDDEN,
+                    "FORBIDDEN_ORIGIN", "Cross-origin requests to Scree control endpoint are rejected.");
             return;
         }
         String subPath = path.substring(basePath.length());
@@ -241,6 +247,38 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
 
     private static boolean hasProxyHeaders(HttpServletRequest request) {
         return request.getHeader("Forwarded") != null || request.getHeader("X-Forwarded-For") != null;
+    }
+
+    /** Rejects cross-origin browser requests (CSRF) while allowing non-browser loopback clients without Origin. */
+    static boolean isAllowedBrowserOrigin(HttpServletRequest request) {
+        String secFetchSite = request.getHeader("Sec-Fetch-Site");
+        if (secFetchSite != null && "cross-site".equalsIgnoreCase(secFetchSite.trim())) {
+            return false;
+        }
+        String origin = request.getHeader("Origin");
+        if (origin == null || origin.isBlank()) {
+            return true;
+        }
+        try {
+            URI uri = URI.create(origin.trim());
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            if (uri.getUserInfo() != null) {
+                return false;
+            }
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) {
+                return false;
+            }
+            String clean = host.startsWith("[") && host.endsWith("]")
+                    ? host.substring(1, host.length() - 1)
+                    : host;
+            return "localhost".equalsIgnoreCase(clean) || isLoopback(clean);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private boolean matchesBasePath(String path) {

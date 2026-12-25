@@ -344,7 +344,7 @@ public final class LiveTickAggregator implements AutoCloseable {
         }
 
         String route = lease.requestId == null ? null : routeByRequest.get(lease.requestId);
-        Long txEnd = lease.transactionId == null ? null : txEndByTxId.get(lease.transactionId);
+        Long txEnd = OsivDetector.resolveLastTxEndNanos(lease.transactionId, lease.ops, txEndByTxId);
         boolean osivExtended = OsivDetector.isOsivExtended(txEnd, result.slices(), lease.ops);
 
         LiveLeaseItem item = new LiveLeaseItem(

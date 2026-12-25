@@ -55,6 +55,12 @@ public final class ScreeApiServlet extends HttpServlet {
 
     @Override
     protected void service(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        if (LoopbackOriginValidator.isCrossSiteFetch(req.getHeader("Sec-Fetch-Site"))
+                || !LoopbackOriginValidator.isAllowedOrigin(req.getHeader("Origin"))) {
+            writeError(resp, HttpServletResponse.SC_FORBIDDEN,
+                    "FORBIDDEN_ORIGIN", "Cross-origin requests to Scree API are rejected.");
+            return;
+        }
         String method = req.getMethod();
         String pathInfo = req.getPathInfo();
         String path = (pathInfo == null || pathInfo.isEmpty()) ? "/" : pathInfo;

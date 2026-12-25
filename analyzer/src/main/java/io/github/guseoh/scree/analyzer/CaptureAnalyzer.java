@@ -271,7 +271,7 @@ public final class CaptureAnalyzer {
                 attributionTotals.merge(slice.attribution(), slice.durationNanos(), Long::sum);
             }
 
-            Long txEnd = a.transactionId() == null ? null : txTerminalNanos.get(a.transactionId());
+            Long txEnd = OsivDetector.resolveLastTxEndNanos(a.transactionId(), ops, txTerminalNanos);
             boolean osivExtended = OsivDetector.isOsivExtended(txEnd, attribution.slices(), ops);
             String routeTemplate = formatRoute(a.requestId() == null ? null : requestById.get(a.requestId()));
 

@@ -13,21 +13,21 @@
 
 ---
 
-## 1. 자체 관측 오버헤드 벤치마크 (로컬 실측)
+## 1. 자체 관측 오버헤드 벤치마크 (로컬 실측 · 교차 라운드 측정)
 
 - 재현 명령: `.\gradlew.bat --no-daemon :starter:test --tests "*ScreeOverheadBenchmarkTest" --rerun-tasks --info`
-- 조건: `HikariDataSource` (pool=4, H2 in-memory MySQL 모드), 사전 JIT 워밍업 1,000회 + 모드별 워밍업 500회 + 본 측정 2,000회 (`getConnection` → `prepareStatement("SELECT ?")` → `executeQuery` → `close`), 캡처 버퍼 32,768.
+- 조건: `HikariDataSource` (pool=4, H2 in-memory MySQL 모드), 3모드 사전 JIT 워밍업(각 1,500회) 후 **5라운드 × 500회 교차 실행(총 2,500회/모드, 라운드별 Baseline/IDLE 순서 교대)** (`getConnection` → `prepareStatement("SELECT ?")` → `executeQuery` → `close`), 캡처 버퍼 32,768.
 
 | 모드 | P50 (µs) | P95 (µs) | P99 (µs) | 평균 (µs) | 처리량 (ops/s) | 드롭 / 완전성 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **Baseline (Raw HikariCP)** | 25.0 | 43.4 | 83.0 | 30.4 | 32,344 | — |
-| **Scree IDLE (`active == null`)** | 12.5 | 20.0 | 39.7 | 20.7 | 47,857 | — (단일 volatile 읽기 후 즉시 위임) |
-| **Scree CAPTURING (`NORMALIZED`)** | 120.8 | 213.7 | 402.0 | 128.4 | 7,758 | **0 dropped / `COMPLETE`** (2,500 leases 전량 기록) |
+| **Baseline (Raw HikariCP)** | 4.6 | 7.7 | 15.1 | 5.4 | 181,408 | — |
+| **Scree IDLE (`active == null`)** | 5.2 | 9.5 | 15.6 | 6.0 | 164,189 | — (단일 volatile 읽기 후 즉시 위임, P50 +0.6µs) |
+| **Scree CAPTURING (`NORMALIZED`)** | 42.7 | 77.9 | 115.9 | 52.6 | 18,930 | **0 dropped / `COMPLETE`** (전 라운드 전량 기록) |
 
 ### 해석 및 한계
-- **평상시(`IDLE`) 오버헤드**: `CaptureController.current()` 단일 volatile 참조 확인만으로 원본 `HikariDataSource.getConnection()`에 즉시 위임하므로 측정 오차/JIT 캐시 범위 내에서 오버헤드가 사실상 0이다.
-- **활성 캡처(`CAPTURING`, `NORMALIZED`) 오버헤드**: 인메모리 H2 기준 Lease 1건(획득·prepare·execute·close 4이벤트 + SQL 정규화 + SHA-256 + lock-free 큐 적재)당 평균 약 **+98µs**(P50 기준 약 +96µs)가 추가된다. 네트워크 RTT와 디스크 I/O가 포함된 실제 MySQL 8.4 트랜잭션(수 ms~수십 ms) 대비 **단기 윈도우 피크 진단 목적에서 허용 가능한 1~5% 미만 수준**이며, 큐 포화 시 블로킹 대신 드롭으로 애플리케이션 스레드를 보호한다.
-- **오차 한계**: 단일 로컬 Windows 머신, 인메모리 H2 기반 마이크로 측정이며 OS 스케줄링·JIT 컴파일 순서에 따른 분산이 존재한다.
+- **평상시(`IDLE`) 오버헤드**: `CaptureController.current()` 단일 volatile 참조 확인만으로 원본 `HikariDataSource.getConnection()`에 즉시 위임하므로, 교차 측정 기준 Lease당 **+0.6µs(P50/평균)** 수준의 극소 오버헤드만 발생한다.
+- **활성 캡처(`CAPTURING`, `NORMALIZED`) 오버헤드**: 인메모리 H2 기준 Lease 1건(획득·prepare·execute·close 4이벤트 + SQL 정규화 + SHA-256 + lock-free 큐 적재)당 평균 약 **+47.2µs**(P50 기준 **+38.1µs**)가 추가된다. 네트워크 RTT와 디스크 I/O가 포함된 실제 MySQL 8.4 트랜잭션(수 ms~수십 ms) 대비 **단기 윈도우 피크 진단 목적에서 허용 가능한 1~2% 미만 수준**이며, 큐 포화 시 블로킹 대신 드롭으로 애플리케이션 스레드를 보호한다.
+- **오차 한계**: 단일 로컬 Windows 머신, 인메모리 H2 기반 마이크로 측정이며 OS 스케줄링에 따른 분산이 존재한다. (Hardening 4차에서 단일 순차 실행 시의 C2 JIT 순서 편향을 제거하기 위해 3모드 사전 워밍업 + 교차 라운드 측정으로 개선했다.)
 
 ---
 
