@@ -349,7 +349,7 @@ final class SqliteQueryDao {
     }
 
     Optional<TimelineView> findTimeline(String captureId, Long fromNanos, Long toNanos,
-                                        String routeFilter, boolean onlyContended, int limit) {
+                                        String routeFilter, String poolFilter, boolean onlyContended, int limit) {
         int maxLeases = Math.max(1, Math.min(10_000, limit <= 0 ? 2_000 : limit));
         return cm.withReader(conn -> {
             long duration;
@@ -364,6 +364,20 @@ final class SqliteQueryDao {
             }
             long winFrom = fromNanos == null ? 0L : fromNanos;
             long winTo = toNanos == null ? duration : toNanos;
+
+            List<String> availablePools = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT DISTINCT pool_name FROM acquire_attempts
+                    WHERE capture_id = ? AND pool_name IS NOT NULL AND pool_name != ''
+                    ORDER BY pool_name ASC
+                    """)) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        availablePools.add(rs.getString(1));
+                    }
+                }
+            }
 
             Map<Long, Integer> slotByConn = new HashMap<>();
             try (PreparedStatement ps = conn.prepareStatement(
@@ -381,7 +395,7 @@ final class SqliteQueryDao {
                            cl.acquired_request_id, cl.acquired_transaction_id, cl.lease_status,
                            cl.osiv_extended, cl.has_lock_wait, cl.start_offset_nanos, cl.end_offset_nanos,
                            COALESCE(a.start_offset_nanos, cl.start_offset_nanos) AS acquire_start_nanos,
-                           t.end_offset_nanos AS tx_end_nanos
+                           t.end_offset_nanos AS tx_end_nanos, a.pool_name
                     FROM connection_leases cl
                     LEFT JOIN acquire_attempts a ON a.capture_id = cl.capture_id AND a.acquire_attempt_id = cl.acquire_attempt_id
                     LEFT JOIN transactions t ON t.capture_id = cl.capture_id AND t.transaction_id = cl.acquired_transaction_id
@@ -389,6 +403,9 @@ final class SqliteQueryDao {
                     """);
             if (routeFilter != null && !routeFilter.isBlank()) {
                 sql.append(" AND cl.route_template = ?");
+            }
+            if (poolFilter != null && !poolFilter.isBlank()) {
+                sql.append(" AND a.pool_name = ?");
             }
             if (onlyContended) {
                 sql.append("""
@@ -399,7 +416,7 @@ final class SqliteQueryDao {
             }
             sql.append(" ORDER BY cl.start_offset_nanos ASC LIMIT ?");
 
-            record RawLease(long leaseId, long acquireAttemptId, long connId, String route,
+            record RawLease(long leaseId, long acquireAttemptId, long connId, String route, String poolName,
                             Long reqId, Long txId, Long txEnd, String status, boolean osiv, boolean lock,
                             long start, long end, long acquireStart) {}
             List<RawLease> fetched = new ArrayList<>();
@@ -411,6 +428,9 @@ final class SqliteQueryDao {
                 if (routeFilter != null && !routeFilter.isBlank()) {
                     ps.setString(idx++, routeFilter);
                 }
+                if (poolFilter != null && !poolFilter.isBlank()) {
+                    ps.setString(idx++, poolFilter);
+                }
                 ps.setInt(idx, maxLeases + 1);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -418,7 +438,7 @@ final class SqliteQueryDao {
                         boolean nullConn = rs.wasNull();
                         fetched.add(new RawLease(
                                 rs.getLong(1), rs.getLong(2), nullConn ? -1L : connId,
-                                rs.getString(4), readNullableLong(rs, 5), readNullableLong(rs, 6),
+                                rs.getString(4), rs.getString(14), readNullableLong(rs, 5), readNullableLong(rs, 6),
                                 readNullableLong(rs, 13), rs.getString(7),
                                 rs.getInt(8) != 0, rs.getInt(9) != 0,
                                 rs.getLong(10), rs.getLong(11), rs.getLong(12)));
@@ -464,7 +484,7 @@ final class SqliteQueryDao {
             for (RawLease r : fetched) {
                 TimelineLeaseView view = new TimelineLeaseView(
                         r.leaseId(), r.acquireAttemptId(), r.acquireStart(), r.start(), r.end(),
-                        r.route(), r.reqId(), r.txId(), r.txEnd(), r.status(), r.osiv(), r.lock(),
+                        r.route(), r.poolName(), r.reqId(), r.txId(), r.txEnd(), r.status(), r.osiv(), r.lock(),
                         List.copyOf(slicesByLease.getOrDefault(r.leaseId(), List.of())));
                 rawByConn.computeIfAbsent(r.connId(), ignored -> new ArrayList<>()).add(view);
             }
@@ -520,7 +540,8 @@ final class SqliteQueryDao {
                 }
             }
 
-            return Optional.of(new TimelineView(duration, winFrom, winTo, truncated, lanes, failed, pollGaps));
+            return Optional.of(new TimelineView(duration, winFrom, winTo, truncated,
+                    List.copyOf(availablePools), lanes, failed, pollGaps));
         });
     }
 

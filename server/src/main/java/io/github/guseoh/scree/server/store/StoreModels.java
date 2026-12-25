@@ -43,6 +43,7 @@ public final class StoreModels {
             long startOffsetNanos,
             long endOffsetNanos,
             String route,
+            String poolName,
             Long requestId,
             Long transactionId,
             Long txEndOffsetNanos,
@@ -70,6 +71,7 @@ public final class StoreModels {
             long fromNanos,
             long toNanos,
             boolean truncated,
+            List<String> availablePools,
             List<TimelineLaneView> lanes,
             List<FailedAcquireView> failedAcquires,
             List<PollGapView> pollGaps

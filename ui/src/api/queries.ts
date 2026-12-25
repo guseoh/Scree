@@ -28,7 +28,7 @@ export function useOverview(captureId?: string) {
 
 export function useTimeline(
   captureId: string | undefined,
-  opts: { fromNanos?: number; toNanos?: number; route?: string; onlyContended?: boolean; limit?: number },
+  opts: { fromNanos?: number; toNanos?: number; route?: string; pool?: string; onlyContended?: boolean; limit?: number },
   enabled = true,
 ) {
   return useQuery({

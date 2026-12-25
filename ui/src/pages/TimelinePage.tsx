@@ -38,6 +38,7 @@ export function TimelinePage({
   const [autoScroll, setAutoScroll] = useState(true);
   const [showPollGaps, setShowPollGaps] = useState(true);
   const routeFilter = searchParams.get('route') ?? '';
+  const poolFilter = searchParams.get('pool') ?? '';
   const onlyContended = searchParams.get('onlyContended') === 'true';
 
   const paramFrom = searchParams.get('fromNanos');
@@ -69,11 +70,13 @@ export function TimelinePage({
       fromNanos: debouncedRange?.from,
       toNanos: debouncedRange?.to,
       route: routeFilter || undefined,
+      pool: poolFilter || undefined,
       onlyContended,
       limit: 2000,
     },
     Boolean(id && !live),
   );
+  const availablePools = timelineQuery.data?.availablePools ?? [];
 
   const routeOptions = useMemo(() => {
     const set = new Set<string>();
@@ -208,6 +211,22 @@ export function TimelinePage({
               </option>
             ))}
           </select>
+
+          {!live && availablePools.length > 1 && (
+            <select
+              className="select select-compact"
+              value={poolFilter}
+              onChange={(e) => setSearchParamValue('pool', e.target.value || null)}
+              aria-label={locale === 'ko' ? '전체 풀' : 'All Pools'}
+            >
+              <option value="">{locale === 'ko' ? '전체 풀' : 'All Pools'}</option>
+              {availablePools.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          )}
 
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input

@@ -77,7 +77,7 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
         try {
             long end = capture.now();
             long leaseId = capture.id();
-            OptionalLong sessionId = ConnectorJSessionId.read(raw);
+            OptionalLong sessionId = DbSessionIdResolver.read(raw);
             Connection wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call, end);
             capture.record(call, new LeaseAcquireEvent(
                     ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),

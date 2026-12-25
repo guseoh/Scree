@@ -445,12 +445,13 @@ public final class ScreeApiServlet extends HttpServlet {
         Long fromNanos = parseOptionalLong(req.getParameter("fromNanos"), "fromNanos");
         Long toNanos = parseOptionalLong(req.getParameter("toNanos"), "toNanos");
         String route = req.getParameter("route");
+        String pool = req.getParameter("pool");
         boolean onlyContended = Boolean.parseBoolean(req.getParameter("onlyContended"));
         int limit = parseOptionalInt(req.getParameter("limit"), "limit", 2_000);
         if (fromNanos != null && toNanos != null && toNanos < fromNanos) {
             throw new IllegalArgumentException("toNanos must be greater than or equal to fromNanos");
         }
-        var view = store.findTimeline(captureId, fromNanos, toNanos, route, onlyContended, limit);
+        var view = store.findTimeline(captureId, fromNanos, toNanos, route, pool, onlyContended, limit);
         if (view.isEmpty()) {
             writeCaptureNotFound(resp, captureId);
             return;

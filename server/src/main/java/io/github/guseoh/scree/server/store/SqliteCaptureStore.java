@@ -94,8 +94,8 @@ public final class SqliteCaptureStore implements CaptureStore {
 
     @Override
     public Optional<TimelineView> findTimeline(String captureId, Long fromNanos, Long toNanos,
-                                               String routeFilter, boolean onlyContended, int limit) {
-        return queryDao.findTimeline(captureId, fromNanos, toNanos, routeFilter, onlyContended, limit);
+                                               String routeFilter, String poolFilter, boolean onlyContended, int limit) {
+        return queryDao.findTimeline(captureId, fromNanos, toNanos, routeFilter, poolFilter, onlyContended, limit);
     }
 
     @Override

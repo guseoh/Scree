@@ -38,31 +38,29 @@ public final class ScreeDataSourceBeanPostProcessor implements BeanPostProcessor
         if (!(bean instanceof DataSource dataSource)) {
             return bean;
         }
-        poolRegistry.inspectAndRegister(dataSource);
-        return wrapIfNeeded(dataSource, beanName);
+        String discoveredPool = poolRegistry.inspectAndRegister(dataSource);
+        return wrapIfNeeded(dataSource, beanName, discoveredPool);
     }
 
-    private DataSource wrapIfNeeded(DataSource dataSource, String beanName) {
+    private DataSource wrapIfNeeded(DataSource dataSource, String beanName, String discoveredPool) {
         if (alreadyInstrumented(dataSource)) {
             return dataSource;
         }
         if (dataSource instanceof LazyConnectionDataSourceProxy lazy) {
             DataSource target = lazy.getTargetDataSource();
             if (target != null && !alreadyInstrumented(target)) {
-                poolRegistry.inspectAndRegister(target);
-                lazy.setTargetDataSource(wrapIfNeeded(target, beanName));
+                String innerPool = poolRegistry.inspectAndRegister(target);
+                lazy.setTargetDataSource(wrapIfNeeded(target, beanName, innerPool != null ? innerPool : discoveredPool));
             }
             return lazy;
         }
-        String poolName = resolvePoolName(dataSource, beanName);
+        String poolName = resolvePoolName(dataSource, beanName, discoveredPool);
         return new InstrumentedDataSource(dataSource, poolName, sessionHolder);
     }
 
-    private String resolvePoolName(DataSource dataSource, String beanName) {
-        // Inspect the specific branch first, falling back to registry/beanName.
-        String registered = poolRegistry.poolName();
-        if (registered != null && !registered.isBlank()) {
-            return registered;
+    private String resolvePoolName(DataSource dataSource, String beanName, String discoveredPool) {
+        if (discoveredPool != null && !discoveredPool.isBlank()) {
+            return discoveredPool;
         }
         return (beanName == null || beanName.isBlank()) ? dataSource.getClass().getSimpleName() : beanName;
     }

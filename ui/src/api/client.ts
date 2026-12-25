@@ -125,13 +125,14 @@ export const api = {
 
   getTimeline: (
     captureId: string,
-    opts?: { fromNanos?: number; toNanos?: number; route?: string; onlyContended?: boolean; limit?: number },
+    opts?: { fromNanos?: number; toNanos?: number; route?: string; pool?: string; onlyContended?: boolean; limit?: number },
     signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams();
     if (opts?.fromNanos !== undefined) params.set('fromNanos', String(Math.floor(opts.fromNanos)));
     if (opts?.toNanos !== undefined) params.set('toNanos', String(Math.ceil(opts.toNanos)));
     if (opts?.route) params.set('route', opts.route);
+    if (opts?.pool) params.set('pool', opts.pool);
     if (opts?.onlyContended) params.set('onlyContended', 'true');
     if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
     const qs = params.toString();

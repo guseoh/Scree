@@ -30,7 +30,7 @@ public final class CaptureController implements AutoCloseable {
     private final Supplier<PoolInfo> poolInfoSupplier;
     private final PoolMetricsSupplier poolMetrics;
     private final Duration drainTimeout;
-    private final Supplier<MySqlLockPoller.MonitorConnectionFactory> monitorFactorySupplier;
+    private final Supplier<LockPoller.Factory> lockPollerFactorySupplier;
     private final ScheduledExecutorService scheduler;
     private final Object lifecycleLock = new Object();
     private final AtomicReference<CaptureSession> active = new AtomicReference<>();
@@ -39,7 +39,7 @@ public final class CaptureController implements AutoCloseable {
     private volatile boolean closed;
     private volatile Integer activeDurationLimitSec;
     private volatile ScheduledFuture<?> autoStopTask;
-    private volatile MySqlLockPoller activePoller;
+    private volatile LockPoller activePoller;
     private volatile StopResult lastCompleted;
 
     public CaptureController(Path capturesDir, String appName, String poolName,
@@ -67,14 +67,44 @@ public final class CaptureController implements AutoCloseable {
                              PoolMetricsSupplier poolMetrics,
                              Duration drainTimeout,
                              Supplier<MySqlLockPoller.MonitorConnectionFactory> monitorFactorySupplier) {
+        this(capturesDir, appName, poolInfoSupplier, poolMetrics, drainTimeout,
+                wrapMonitorSupplier(monitorFactorySupplier), true);
+    }
+
+    public static CaptureController withPollerFactory(Path capturesDir, String appName,
+                                                      Supplier<PoolInfo> poolInfoSupplier,
+                                                      PoolMetricsSupplier poolMetrics,
+                                                      Duration drainTimeout,
+                                                      Supplier<LockPoller.Factory> lockPollerFactorySupplier) {
+        return new CaptureController(capturesDir, appName, poolInfoSupplier, poolMetrics,
+                drainTimeout, lockPollerFactorySupplier, true);
+    }
+
+    private CaptureController(Path capturesDir, String appName,
+                              Supplier<PoolInfo> poolInfoSupplier,
+                              PoolMetricsSupplier poolMetrics,
+                              Duration drainTimeout,
+                              Supplier<LockPoller.Factory> lockPollerFactorySupplier,
+                              boolean ignored) {
         this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath();
         this.appName = appName;
         this.poolInfoSupplier = poolInfoSupplier == null ? () -> PoolInfo.UNKNOWN : poolInfoSupplier;
         this.poolMetrics = poolMetrics == null ? PoolMetricsSupplier.NONE : poolMetrics;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
-        this.monitorFactorySupplier = monitorFactorySupplier == null ? () -> null : monitorFactorySupplier;
+        this.lockPollerFactorySupplier = lockPollerFactorySupplier == null ? () -> null : lockPollerFactorySupplier;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable ->
                 Thread.ofPlatform().daemon().name("scree-capture-timer").unstarted(runnable));
+    }
+
+    private static Supplier<LockPoller.Factory> wrapMonitorSupplier(
+            Supplier<MySqlLockPoller.MonitorConnectionFactory> supplier) {
+        if (supplier == null) {
+            return () -> null;
+        }
+        return () -> {
+            MySqlLockPoller.MonitorConnectionFactory mf = supplier.get();
+            return mf == null ? null : (session, interval) -> new MySqlLockPoller(session, mf, interval);
+        };
     }
 
     /** Fast-path lookup called on every JDBC/HTTP/TX boundary. Returns null when IDLE. */
@@ -91,8 +121,8 @@ public final class CaptureController implements AutoCloseable {
         SqlFingerprintMode mode = request.sqlFingerprintMode() == null
                 ? SqlFingerprintMode.NORMALIZED : request.sqlFingerprintMode();
         PoolInfo poolInfo = resolvePoolInfo();
-        MySqlLockPoller.MonitorConnectionFactory monitorFactory = resolveMonitorFactory();
-        Integer pollInterval = (monitorFactory != null
+        LockPoller.Factory pollerFactory = resolveLockPollerFactory();
+        Integer pollInterval = (pollerFactory != null
                 && request.lockPolling() != null && request.lockPolling().enabled())
                 ? MySqlLockPoller.clampInterval(
                         request.lockPolling().intervalMs() == null
@@ -130,12 +160,12 @@ public final class CaptureController implements AutoCloseable {
                 state = State.FAILED;
                 throw failure;
             }
-            MySqlLockPoller poller = null;
+            LockPoller poller = null;
             try {
                 active.set(session);
                 activeDurationLimitSec = request.durationSeconds();
-                if (pollInterval != null && monitorFactory != null) {
-                    poller = new MySqlLockPoller(session, monitorFactory, pollInterval);
+                if (pollInterval != null && pollerFactory != null) {
+                    poller = pollerFactory.create(session, pollInterval);
                     activePoller = poller;
                     poller.start();
                 }
@@ -168,7 +198,7 @@ public final class CaptureController implements AutoCloseable {
 
     public StopResult stop() {
         CaptureSession session;
-        MySqlLockPoller poller;
+        LockPoller poller;
         synchronized (lifecycleLock) {
             session = active.get();
             if (session == null) {
@@ -252,8 +282,8 @@ public final class CaptureController implements AutoCloseable {
         return info == null ? PoolInfo.UNKNOWN : info;
     }
 
-    private MySqlLockPoller.MonitorConnectionFactory resolveMonitorFactory() {
-        return monitorFactorySupplier.get();
+    private LockPoller.Factory resolveLockPollerFactory() {
+        return lockPollerFactorySupplier.get();
     }
 
     public StopResult lastCompleted() {
