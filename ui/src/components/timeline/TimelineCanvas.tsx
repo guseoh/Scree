@@ -30,6 +30,7 @@ export function TimelineCanvas({
   showPollGaps = true,
   height = 360,
   selectedLeaseId,
+  highlightQuery,
   onSelectLease,
   onRangeChange,
 }: {
@@ -41,6 +42,7 @@ export function TimelineCanvas({
   showPollGaps?: boolean;
   height?: number;
   selectedLeaseId?: number | null;
+  highlightQuery?: string;
   onSelectLease?: (leaseId: number) => void;
   onRangeChange?: (nextFrom: number, nextTo: number) => void;
 }) {
@@ -151,6 +153,7 @@ export function TimelineCanvas({
         toNanos,
         showPollGaps,
         selectedLeaseId,
+        highlightQuery,
         dragState: dragState ? { mode: dragState.mode, startX: dragState.startX, curX: dragState.curX } : null,
         palette,
         hatchPattern: hatchCacheRef.current.pattern,
@@ -168,6 +171,7 @@ export function TimelineCanvas({
     toNanos,
     showPollGaps,
     selectedLeaseId,
+    highlightQuery,
     dragState,
     palette,
   ]);

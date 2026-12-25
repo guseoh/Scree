@@ -6,6 +6,7 @@
 
 | 구분 | 실험 내용 | 실행 대상 | Docker 필요 여부 |
 | --- | --- | --- | --- |
+| **JMH** | 정식 JMH 마이크로벤치마크 (`Baseline` vs `IDLE` vs `HASH_ONLY` vs `NORMALIZED`) | `:starter:runJmh` (`ScreeJmhBenchmark`) | 불필요 (HikariCP + H2) |
 | **Bench 0** | Scree 자체 오버헤드 (`Baseline` vs `IDLE` vs `CAPTURING`) | `:starter:test` (`ScreeOverheadBenchmarkTest`) | 불필요 (HikariCP + H2) |
 | **Exp 1** | 트랜잭션 내부 vs 외부 I/O (`NON_JDBC_RESIDUAL` 비교) | `:starter:test` & `:testbed:integrationTest` | 선택 (H2 / MySQL 8.4.9) |
 | **Exp 2** | JPA N+1 vs `JOIN FETCH` (`SqlDiff` `REMOVED_IN_TARGET`) | `:starter:test` & `:testbed:integrationTest` | 선택 (H2 / MySQL 8.4.9) |
