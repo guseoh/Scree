@@ -63,16 +63,16 @@ public final class CaptureAnalyzer {
     }
 
     public static AnalyzedCapture analyzeFile(Path eventsJsonl, int nPlusOneThreshold) throws IOException {
-        List<ScreeEvent> events = new ArrayList<>();
+        StreamAccumulator accumulator = newAccumulator(nPlusOneThreshold);
         try (BufferedReader reader = Files.newBufferedReader(eventsJsonl, StandardCharsets.UTF_8)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (!line.isBlank()) {
-                    events.add(JsonlEventParser.parseLine(line));
+                    accumulator.accept(JsonlEventParser.parseLine(line));
                 }
             }
         }
-        return analyze(events, nPlusOneThreshold);
+        return accumulator.finish();
     }
 
     public static AnalyzedCapture analyze(List<ScreeEvent> events) {
@@ -80,20 +80,53 @@ public final class CaptureAnalyzer {
     }
 
     public static AnalyzedCapture analyze(List<ScreeEvent> events, int nPlusOneThreshold) {
-        int threshold = Math.max(2, nPlusOneThreshold);
-        CaptureStartEvent start = null;
-        CaptureEndEvent end = null;
-        long maxOffset = 0L;
-
-        List<HttpRequestEvent> httpEvents = new ArrayList<>();
-        Map<Long, List<TxBoundaryEvent>> txBoundaries = new HashMap<>();
-        List<LeaseAcquireEvent> acquireEvents = new ArrayList<>();
-        Map<Long, List<JdbcOperationRecord>> opsByLease = new HashMap<>();
-        List<JdbcOperationRecord> allOps = new ArrayList<>();
-        List<LockPollSampleEvent> pollEvents = new ArrayList<>();
-        List<LockWaitObservedEvent> lockEvents = new ArrayList<>();
-
+        StreamAccumulator accumulator = newAccumulator(nPlusOneThreshold);
         for (ScreeEvent event : events) {
+            accumulator.accept(event);
+        }
+        return accumulator.finish();
+    }
+
+    public static StreamAccumulator newAccumulator() {
+        return newAccumulator(DEFAULT_N_PLUS_ONE_THRESHOLD);
+    }
+
+    public static StreamAccumulator newAccumulator(int nPlusOneThreshold) {
+        return new StreamAccumulator(nPlusOneThreshold);
+    }
+
+    /**
+     * Single-pass streaming accumulator that ingests ScreeEvents incrementally without retaining
+     * an intermediate raw List&lt;ScreeEvent&gt;, avoiding redundant file re-reads on capture finalize.
+     */
+    public static final class StreamAccumulator {
+        private final int threshold;
+        private CaptureStartEvent start;
+        private CaptureEndEvent end;
+        private String firstCaptureId;
+        private long eventCount;
+        private long maxOffset;
+
+        private final List<HttpRequestEvent> httpEvents = new ArrayList<>();
+        private final Map<Long, List<TxBoundaryEvent>> txBoundaries = new HashMap<>();
+        private final List<LeaseAcquireEvent> acquireEvents = new ArrayList<>();
+        private final Map<Long, List<JdbcOperationRecord>> opsByLease = new HashMap<>();
+        private final List<JdbcOperationRecord> allOps = new ArrayList<>();
+        private final List<LockPollSampleEvent> pollEvents = new ArrayList<>();
+        private final List<LockWaitObservedEvent> lockEvents = new ArrayList<>();
+
+        StreamAccumulator(int nPlusOneThreshold) {
+            this.threshold = Math.max(2, nPlusOneThreshold);
+        }
+
+        public void accept(ScreeEvent event) {
+            if (event == null) {
+                return;
+            }
+            eventCount++;
+            if (firstCaptureId == null && event.captureId() != null) {
+                firstCaptureId = event.captureId();
+            }
             if (event.endOffsetNanos() > maxOffset) {
                 maxOffset = event.endOffsetNanos();
             }
@@ -117,8 +150,26 @@ public final class CaptureAnalyzer {
             }
         }
 
+        public AnalyzedCapture finish() {
+            return buildAnalyzed(this);
+        }
+    }
+
+    private static AnalyzedCapture buildAnalyzed(StreamAccumulator acc) {
+        int threshold = acc.threshold;
+        CaptureStartEvent start = acc.start;
+        CaptureEndEvent end = acc.end;
+        long maxOffset = acc.maxOffset;
+        List<HttpRequestEvent> httpEvents = acc.httpEvents;
+        Map<Long, List<TxBoundaryEvent>> txBoundaries = acc.txBoundaries;
+        List<LeaseAcquireEvent> acquireEvents = acc.acquireEvents;
+        Map<Long, List<JdbcOperationRecord>> opsByLease = acc.opsByLease;
+        List<JdbcOperationRecord> allOps = acc.allOps;
+        List<LockPollSampleEvent> pollEvents = acc.pollEvents;
+        List<LockWaitObservedEvent> lockEvents = acc.lockEvents;
+
         String captureId = start != null ? start.captureId()
-                : (end != null ? end.captureId() : (events.isEmpty() ? "unknown" : events.getFirst().captureId()));
+                : (end != null ? end.captureId() : (acc.firstCaptureId == null ? "unknown" : acc.firstCaptureId));
         long captureDuration = end != null ? Math.max(maxOffset, end.endOffsetNanos()) : maxOffset;
         boolean complete = end != null && "COMPLETE".equals(end.status());
         List<String> warnings = new ArrayList<>();
@@ -363,8 +414,8 @@ public final class CaptureAnalyzer {
                 captureDuration,
                 end != null ? "COMPLETED" : "CAPTURING",
                 complete ? "COMPLETE" : "INCOMPLETE",
-                end != null ? end.observed() : events.size(),
-                end != null ? end.written() : events.size(),
+                end != null ? end.observed() : acc.eventCount,
+                end != null ? end.written() : acc.eventCount,
                 end != null ? end.dropped() : 0L,
                 end != null ? end.openLeases() : openLeasesAtEnd,
                 end != null && end.writerFailed(),

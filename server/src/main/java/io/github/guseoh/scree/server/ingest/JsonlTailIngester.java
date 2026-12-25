@@ -54,6 +54,8 @@ public final class JsonlTailIngester implements AutoCloseable {
     private long committedOffset;
     private long lastEventId;
     private long lastErrorLogWallMs;
+    private CaptureAnalyzer.StreamAccumulator liveAccumulator;
+    private boolean finalizedFromStream;
     private Thread tailThread;
 
     public JsonlTailIngester(String captureId, Path eventsPath, CaptureStore store,
@@ -80,6 +82,9 @@ public final class JsonlTailIngester implements AutoCloseable {
             this.fileOffset = checkpoint.get().byteOffset();
             this.committedOffset = checkpoint.get().byteOffset();
             this.lastEventId = checkpoint.get().lastEventId();
+        }
+        if (this.fileOffset == 0L) {
+            this.liveAccumulator = CaptureAnalyzer.newAccumulator();
         }
     }
 
@@ -133,6 +138,9 @@ public final class JsonlTailIngester implements AutoCloseable {
                             if (event instanceof CaptureStartEvent startEvent) {
                                 store.upsertCaptureStart(startEvent, eventsPath);
                             }
+                            if (liveAccumulator != null) {
+                                liveAccumulator.accept(event);
+                            }
                             pending.add(event);
                             lastEventId = Math.max(lastEventId, event.eventId());
                             committedOffset = fileOffset;
@@ -169,7 +177,14 @@ public final class JsonlTailIngester implements AutoCloseable {
             }
 
             if (sawEnd && finalized.compareAndSet(false, true)) {
-                AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(eventsPath);
+                AnalyzedCapture analyzed;
+                if (liveAccumulator != null) {
+                    analyzed = liveAccumulator.finish();
+                    liveAccumulator = null;
+                    finalizedFromStream = true;
+                } else {
+                    analyzed = CaptureAnalyzer.analyzeFile(eventsPath);
+                }
                 store.finalizeCapture(captureId, analyzed, committedOffset, lastEventId);
                 onComplete.accept(analyzed);
                 running.set(false);
@@ -255,6 +270,12 @@ public final class JsonlTailIngester implements AutoCloseable {
 
     public boolean isFinalized() {
         return finalized.get();
+    }
+
+    boolean wasFinalizedFromStream() {
+        synchronized (pollLock) {
+            return finalizedFromStream;
+        }
     }
 
     @Override

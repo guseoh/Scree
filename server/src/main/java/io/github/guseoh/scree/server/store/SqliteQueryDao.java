@@ -4,8 +4,10 @@ import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
 import io.github.guseoh.scree.analyzer.CompareEngine;
 import io.github.guseoh.scree.analyzer.LockCorrelationEngine;
 import io.github.guseoh.scree.analyzer.LockCorrelationEngine.LockContentionView;
+import io.github.guseoh.scree.analyzer.PerfettoExporter;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.AttributionBreakdown;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.ConnectionLeaseRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.JdbcOperationRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LeaseTimeSliceRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LockPollSampleRecord;
@@ -719,6 +721,58 @@ final class SqliteQueryDao {
             List<SqlHotspotRecord> baseSql = loadSqlHotspots(conn, baseCaptureId, CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
             List<SqlHotspotRecord> targetSql = loadSqlHotspots(conn, targetCaptureId, CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
             return CompareEngine.compare(base, baseSql, target, targetSql);
+        });
+    }
+
+    Optional<String> exportPerfetto(String captureId) {
+        return cm.withReader(conn -> {
+            try (PreparedStatement check = conn.prepareStatement("SELECT 1 FROM capture_runs WHERE capture_id = ?")) {
+                check.setString(1, captureId);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (!rs.next()) {
+                        return Optional.empty();
+                    }
+                }
+            }
+            List<ConnectionLeaseRecord> leases = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT lease_id, acquire_attempt_id, mysql_connection_id, mysql_session_status,
+                           acquired_request_id, acquired_transaction_id, route_template, lease_status,
+                           has_overlapping_events, osiv_extended, has_lock_wait,
+                           start_offset_nanos, end_offset_nanos, duration_nanos
+                    FROM connection_leases
+                    WHERE capture_id = ?
+                    ORDER BY start_offset_nanos ASC, lease_id ASC
+                    """)) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        leases.add(new ConnectionLeaseRecord(
+                                rs.getLong(1), rs.getLong(2), readNullableLong(rs, 3), rs.getString(4),
+                                readNullableLong(rs, 5), readNullableLong(rs, 6), rs.getString(7), rs.getString(8),
+                                rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
+                                rs.getLong(12), rs.getLong(13), rs.getLong(14)));
+                    }
+                }
+            }
+            List<LeaseTimeSliceRecord> slices = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT lease_id, slice_order, attribution, source_event_id,
+                           start_offset_nanos, end_offset_nanos, duration_nanos
+                    FROM lease_time_slices
+                    WHERE capture_id = ?
+                    ORDER BY lease_id ASC, slice_order ASC
+                    """)) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        slices.add(new LeaseTimeSliceRecord(
+                                rs.getLong(1), rs.getInt(2), AttributionCategory.valueOf(rs.getString(3)),
+                                readNullableLong(rs, 4), rs.getLong(5), rs.getLong(6), rs.getLong(7)));
+                    }
+                }
+            }
+            return Optional.of(PerfettoExporter.export(leases, slices));
         });
     }
 

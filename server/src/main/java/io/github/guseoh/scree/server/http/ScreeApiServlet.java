@@ -1,7 +1,6 @@
 package io.github.guseoh.scree.server.http;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
-import io.github.guseoh.scree.analyzer.PerfettoExporter;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.server.control.LiveCaptureManager;
 import io.github.guseoh.scree.server.control.TargetControlClient;
@@ -287,24 +286,16 @@ public final class ScreeApiServlet extends HttpServlet {
     }
 
     private void handlePerfettoExport(String captureId, HttpServletResponse resp) throws IOException {
-        Optional<CaptureSummaryView> existing = store.findCapture(captureId);
-        if (existing.isEmpty()) {
+        Optional<String> exported = store.exportPerfetto(captureId);
+        if (exported.isEmpty()) {
             writeCaptureNotFound(resp, captureId);
             return;
         }
-        Path eventsPath = resolveEventsPath(captureId, existing);
-        if (!Files.isRegularFile(eventsPath)) {
-            writeError(resp, HttpServletResponse.SC_NOT_FOUND, "CAPTURE_NOT_FOUND",
-                    "Raw events.jsonl not found for capture '" + captureId + "'.");
-            return;
-        }
-        AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(eventsPath);
-        String json = PerfettoExporter.export(analyzed);
         resp.setStatus(HttpServletResponse.SC_OK);
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentType("application/json");
         resp.setHeader("Content-Disposition", "attachment; filename=\"scree-" + captureId + "-perfetto.json\"");
-        resp.getWriter().write(json);
+        resp.getWriter().write(exported.get());
     }
 
     private Path resolveEventsPath(String captureId, Optional<CaptureSummaryView> existing) {

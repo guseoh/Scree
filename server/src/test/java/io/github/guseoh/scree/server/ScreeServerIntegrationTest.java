@@ -230,13 +230,16 @@ class ScreeServerIntegrationTest {
                                 new WebSocket.Listener() {})
                         .get(5, TimeUnit.SECONDS));
 
-                // 6. Verify startup discovery + reindex preserves events_path (Perfetto + Delete succeed)
+                // 6. Verify startup discovery + reindex preserves events_path AND Perfetto works from SQLite without raw JSONL
                 String discoveredId = "discovered-cap-1";
                 Path discoveredDir = capturesDir.resolve(discoveredId);
                 Files.createDirectories(discoveredDir);
                 Files.copy(capturesDir.resolve(cap2).resolve("events.jsonl"), discoveredDir.resolve("events.jsonl"));
                 assertEquals(1, server.liveCaptureManager().discoverExistingCaptures());
-                assertEquals(200, get(client, api + "/captures/" + discoveredId + "/export/perfetto").statusCode());
+                Files.delete(discoveredDir.resolve("events.jsonl"));
+                HttpResponse<String> sqlitePerfetto = get(client, api + "/captures/" + discoveredId + "/export/perfetto");
+                assertEquals(200, sqlitePerfetto.statusCode());
+                assertTrue(JSON.readTree(sqlitePerfetto.body()).get("traceEvents").size() > 0);
                 assertEquals(200, delete(client, api + "/captures/" + discoveredId).statusCode());
                 assertFalse(Files.exists(discoveredDir));
 

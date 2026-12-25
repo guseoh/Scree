@@ -119,6 +119,11 @@ public final class SqliteCaptureStore implements CaptureStore {
     }
 
     @Override
+    public Optional<String> exportPerfetto(String captureId) {
+        return queryDao.exportPerfetto(captureId);
+    }
+
+    @Override
     public AnalyzedCapture reindex(String captureId, Path eventsPath) throws IOException {
         Path abs = eventsPath.toAbsolutePath();
         long fileSize = Files.size(abs);
