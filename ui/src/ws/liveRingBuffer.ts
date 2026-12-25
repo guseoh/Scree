@@ -36,12 +36,14 @@ export function applySnapshot(
   maxLeases = DEFAULT_MAX_LEASES,
 ): RingBufferState {
   const deduped = dedupAndTrimLeases(recentLeases, maxLeases);
-  const maxOffset = computeMaxOffset(deduped, recentFailed);
+  const failedAcquires = dedupAndTrimFailed(recentFailed, DEFAULT_MAX_FAILED);
+  const gaps = dedupAndTrimGaps(pollGaps, DEFAULT_MAX_GAPS);
+  const maxOffset = computeMaxOffset(deduped, failedAcquires);
   return {
     lastSeq: seq,
     leases: deduped,
-    failedAcquires: recentFailed.slice(-DEFAULT_MAX_FAILED),
-    pollGaps: pollGaps.slice(-DEFAULT_MAX_GAPS),
+    failedAcquires,
+    pollGaps: gaps,
     maxOffsetNanos: maxOffset,
   };
 }
@@ -61,8 +63,11 @@ export function applyTick(
   const needsResync = checkSeqGap(state.lastSeq, seq);
   const leases = newLeases.length > 0 ? dedupAndTrimLeases([...state.leases, ...newLeases], maxLeases) : state.leases;
   const failedAcquires =
-    newFailed.length > 0 ? [...state.failedAcquires, ...newFailed].slice(-DEFAULT_MAX_FAILED) : state.failedAcquires;
-  const pollGaps = newGaps.length > 0 ? [...state.pollGaps, ...newGaps].slice(-DEFAULT_MAX_GAPS) : state.pollGaps;
+    newFailed.length > 0
+      ? dedupAndTrimFailed([...state.failedAcquires, ...newFailed], DEFAULT_MAX_FAILED)
+      : state.failedAcquires;
+  const pollGaps =
+    newGaps.length > 0 ? dedupAndTrimGaps([...state.pollGaps, ...newGaps], DEFAULT_MAX_GAPS) : state.pollGaps;
   const maxOffsetNanos = Math.max(state.maxOffsetNanos, windowToNanos, computeMaxOffset(newLeases, newFailed));
   return {
     state: {
@@ -115,6 +120,24 @@ function dedupAndTrimLeases(items: LiveLeaseItem[], maxLeases: number): LiveLeas
   }
   const arr = Array.from(map.values()).sort((a, b) => a.startOffsetNanos - b.startOffsetNanos);
   return arr.length > maxLeases ? arr.slice(arr.length - maxLeases) : arr;
+}
+
+function dedupAndTrimFailed(items: FailedAcquire[], maxFailed: number): FailedAcquire[] {
+  const map = new Map<number, FailedAcquire>();
+  for (const item of items) {
+    map.set(item.acquireAttemptId, item);
+  }
+  const arr = Array.from(map.values()).sort((a, b) => a.startOffsetNanos - b.startOffsetNanos);
+  return arr.length > maxFailed ? arr.slice(arr.length - maxFailed) : arr;
+}
+
+function dedupAndTrimGaps(items: PollGap[], maxGaps: number): PollGap[] {
+  const map = new Map<string, PollGap>();
+  for (const item of items) {
+    map.set(`${item.fromNanos}:${item.toNanos}`, item);
+  }
+  const arr = Array.from(map.values()).sort((a, b) => a.fromNanos - b.fromNanos);
+  return arr.length > maxGaps ? arr.slice(arr.length - maxGaps) : arr;
 }
 
 function computeMaxOffset(leases: LiveLeaseItem[], failed: FailedAcquire[]): number {

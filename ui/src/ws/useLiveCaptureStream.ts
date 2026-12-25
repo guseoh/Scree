@@ -18,6 +18,7 @@ import {
 export type WsConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export interface LiveStreamResult {
+  captureId: string | undefined;
   connectionState: WsConnectionState;
   status: string;
   completeness: string;
@@ -35,6 +36,7 @@ const BACKOFF_MS = [500, 1000, 2000, 5000];
 
 export function useLiveCaptureStream(captureId: string | undefined, enabled: boolean): LiveStreamResult {
   const queryClient = useQueryClient();
+  const [streamCaptureId, setStreamCaptureId] = useState<string | undefined>(undefined);
   const [connectionState, setConnectionState] = useState<WsConnectionState>('idle');
   const [status, setStatus] = useState<string>('CAPTURING');
   const [completeness, setCompleteness] = useState<string>('INCOMPLETE');
@@ -49,10 +51,22 @@ export function useLiveCaptureStream(captureId: string | undefined, enabled: boo
   const clearAlerts = useCallback(() => setAlerts([]), []);
 
   useEffect(() => {
+    const empty = createRingBufferState();
+    ringRef.current = empty;
+    setRing(empty);
+    setKpis(null);
+    setAlerts([]);
+    setSummary(null);
+    setStatus('CAPTURING');
+    setCompleteness('INCOMPLETE');
+
     if (!captureId || !enabled) {
+      setStreamCaptureId(undefined);
       setConnectionState('idle');
       return;
     }
+
+    setStreamCaptureId(captureId);
 
     let cancelled = false;
     let attempt = 0;
@@ -108,6 +122,9 @@ export function useLiveCaptureStream(captureId: string | undefined, enabled: boo
           return;
         }
         if (msg.type === 'ALERT') {
+          if (ringRef.current.lastSeq !== null && msg.seq <= ringRef.current.lastSeq) {
+            return;
+          }
           const needsResync = checkSeqGap(ringRef.current.lastSeq, msg.seq);
           ringRef.current = { ...ringRef.current, lastSeq: Math.max(ringRef.current.lastSeq ?? 0, msg.seq) };
           setRing(ringRef.current);
@@ -128,6 +145,7 @@ export function useLiveCaptureStream(captureId: string | undefined, enabled: boo
           void queryClient.invalidateQueries({ queryKey: ['timeline', captureId] });
           void queryClient.invalidateQueries({ queryKey: ['locks', captureId] });
           void queryClient.invalidateQueries({ queryKey: ['sql-hotspots', captureId] });
+          void queryClient.invalidateQueries({ queryKey: ['lease-detail', captureId] });
           void queryClient.invalidateQueries({ queryKey: ['target-status'] });
         }
       };
@@ -150,8 +168,14 @@ export function useLiveCaptureStream(captureId: string | undefined, enabled: boo
     return () => {
       cancelled = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.close();
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
       }
     };
   }, [captureId, enabled, queryClient]);
@@ -159,6 +183,7 @@ export function useLiveCaptureStream(captureId: string | undefined, enabled: boo
   const lanes = useMemo(() => groupLeasesIntoLanes(ring.leases), [ring.leases]);
 
   return {
+    captureId: streamCaptureId,
     connectionState,
     status,
     completeness,

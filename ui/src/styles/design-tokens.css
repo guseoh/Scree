@@ -12,6 +12,7 @@
 
   --accent-primary: #2dd4bf;
   --accent-primary-dim: rgba(45, 212, 191, 0.14);
+  --text-on-accent: #081214;
   --status-ok: #2dd4bf;
   --status-warn: #fb923c;
   --status-error: #f87171;
@@ -44,6 +45,7 @@
 
   --accent-primary: #0f766e;
   --accent-primary-dim: rgba(15, 118, 110, 0.12);
+  --text-on-accent: #ffffff;
   --status-ok: #0d9488;
   --status-warn: #ea580c;
   --status-error: #dc2626;
@@ -59,14 +61,4 @@
   --cat-unknown: #64748b;
 
   --shadow-drawer: -8px 0 28px rgba(15, 23, 42, 0.12);
-}
-
-.hatch-unknown {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    var(--cat-unknown),
-    var(--cat-unknown) 4px,
-    rgba(15, 20, 25, 0.35) 4px,
-    rgba(15, 20, 25, 0.35) 8px
-  );
 }

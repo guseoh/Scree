@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useLeaseDetail } from '../../api/queries';
 import { AttributionPill, ErrorBanner } from '../common/CommonBadges';
@@ -7,44 +7,68 @@ import { categoryColor, formatNanosAsMs, formatPercent } from '../common/format'
 export function InspectorDrawer({
   captureId,
   leaseId,
+  isLive = false,
   onClose,
   onSelectLease,
 }: {
   captureId: string | undefined;
   leaseId: number | null;
+  isLive?: boolean;
   onClose: () => void;
   onSelectLease: (id: number) => void;
 }) {
   const [width, setWidth] = useState(420);
-  const dragging = useRef(false);
-  const detailQuery = useLeaseDetail(captureId, leaseId);
+  const [showAllSlices, setShowAllSlices] = useState(false);
+  const resizeState = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+
+  const detailQuery = useLeaseDetail(captureId, isLive ? null : leaseId);
+
+  useEffect(() => {
+    setShowAllSlices(false);
+  }, [leaseId, captureId]);
 
   if (leaseId === null) return null;
 
-  const startResize = (e: React.MouseEvent) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    dragging.current = true;
-    const startX = e.clientX;
-    const startWidth = width;
-    const onMove = (ev: MouseEvent) => {
-      if (!dragging.current) return;
-      const next = Math.min(720, Math.max(320, startWidth + (startX - ev.clientX)));
-      setWidth(next);
-    };
-    const onUp = () => {
-      dragging.current = false;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeState.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: width };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = resizeState.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    const next = Math.min(720, Math.max(320, st.startWidth + (st.startX - e.clientX)));
+    setWidth(next);
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (resizeState.current?.pointerId === e.pointerId) {
+      resizeState.current = null;
+    }
   };
 
   const d = detailQuery.data;
+  const visibleSlices = d ? (showAllSlices ? d.slices : d.slices.slice(0, 30)) : [];
 
   return (
     <aside className="drawer" style={{ width }} aria-label="Lease inspector">
-      <div className="drawer-resize-handle" onMouseDown={startResize} />
+      <div
+        className="drawer-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize inspector drawer"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onLostPointerCapture={() => {
+          resizeState.current = null;
+        }}
+      />
       <div className="drawer-header">
         <div>
           <div style={{ fontWeight: 700, fontSize: 14 }} className="mono-num">
@@ -62,10 +86,20 @@ export function InspectorDrawer({
       </div>
 
       <div className="drawer-body">
-        {detailQuery.isLoading && <div style={{ color: 'var(--text-muted)' }}>Loading lease detail...</div>}
-        {detailQuery.error && <ErrorBanner error={detailQuery.error} />}
+        {isLive && (
+          <div className="banner banner-info">
+            <span>
+              Live capture is still running. Full SQL operations, lock evidence, and slice attribution
+              will load automatically after the capture finishes.
+            </span>
+          </div>
+        )}
+        {!isLive && detailQuery.isLoading && (
+          <div style={{ color: 'var(--text-muted)' }}>Loading lease detail...</div>
+        )}
+        {!isLive && detailQuery.error && <ErrorBanner error={detailQuery.error} />}
 
-        {d && (
+        {!isLive && d && (
           <>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               <span className={`badge ${d.leaseStatus === 'CLOSED' ? 'badge-ok' : 'badge-warn'}`}>
@@ -111,7 +145,17 @@ export function InspectorDrawer({
             )}
 
             <div>
-              <div className="card-title">Exclusive Attribution Slices ({d.slices.length})</div>
+              <div className="card-title">
+                <span>Exclusive Attribution Slices ({d.slices.length})</span>
+                {d.slices.length > 30 && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => setShowAllSlices((prev) => !prev)}
+                  >
+                    {showAllSlices ? 'Show first 30' : `Show all (${d.slices.length})`}
+                  </button>
+                )}
+              </div>
               <div
                 style={{
                   display: 'flex',
@@ -128,7 +172,7 @@ export function InspectorDrawer({
                     <div
                       key={s.sliceOrder}
                       style={{
-                        width: `${Math.max(ratio * 100, 0.5)}%`,
+                        width: `${Math.max(ratio * 100, 0)}%`,
                         background: categoryColor(s.attribution),
                       }}
                       title={`${s.attribution}: ${formatNanosAsMs(s.durationNanos)} (${formatPercent(ratio)})`}
@@ -146,7 +190,7 @@ export function InspectorDrawer({
                     </tr>
                   </thead>
                   <tbody>
-                    {d.slices.slice(0, 30).map((s) => (
+                    {visibleSlices.map((s) => (
                       <tr key={s.sliceOrder}>
                         <td>
                           <AttributionPill category={s.attribution} />

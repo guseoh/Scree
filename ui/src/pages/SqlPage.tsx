@@ -9,6 +9,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
   const { id } = useParams();
   const [tab, setTab] = useState<'all' | 'nplus1'>('all');
   const [sortBy, setSortBy] = useState('totalTime');
+  const [thresholdDraft, setThresholdDraft] = useState('5');
   const [threshold, setThreshold] = useState(5);
   const [expanded, setExpanded] = useState<string | null>(null);
 
@@ -21,7 +22,18 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
 
   const maxTotalMs = useMemo(() => Math.max(...rows.map((r) => r.totalDurationMs), 1), [rows]);
 
-  if (query.isLoading) return <div className="empty-state">Loading SQL hotspots...</div>;
+  const commitThreshold = (raw: string) => {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) {
+      setThresholdDraft(String(threshold));
+      return;
+    }
+    const clamped = Math.min(100, Math.max(2, parsed));
+    setThreshold(clamped);
+    setThresholdDraft(String(clamped));
+  };
+
+  if (query.isLoading && !query.data) return <div className="empty-state">Loading SQL hotspots...</div>;
   if (query.error) return <ErrorBanner error={query.error} />;
 
   return (
@@ -38,14 +50,18 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
 
       <div className="card" style={{ padding: 10 }}>
         <div className="toolbar">
-          <div className="tabs">
+          <div className="tabs" role="tablist" aria-label="SQL hotspot filter">
             <button
+              role="tab"
+              aria-selected={tab === 'all'}
               className={`tab-btn ${tab === 'all' ? 'active' : ''}`}
               onClick={() => setTab('all')}
             >
               All SQL Hotspots ({query.data?.hotspots.length ?? 0})
             </button>
             <button
+              role="tab"
+              aria-selected={tab === 'nplus1'}
               className={`tab-btn ${tab === 'nplus1' ? 'active' : ''}`}
               onClick={() => setTab('nplus1')}
             >
@@ -79,14 +95,21 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
               max={100}
               className="input mono-num"
               style={{ width: 64, marginLeft: 6 }}
-              value={threshold}
-              onChange={(e) => setThreshold(Math.max(2, Number(e.target.value) || 5))}
+              value={thresholdDraft}
+              onChange={(e) => {
+                setThresholdDraft(e.target.value);
+                const parsed = Number.parseInt(e.target.value, 10);
+                if (Number.isFinite(parsed) && parsed >= 2 && parsed <= 100) {
+                  setThreshold(parsed);
+                }
+              }}
+              onBlur={() => commitThreshold(thresholdDraft)}
             />
           </label>
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" style={{ opacity: query.isPlaceholderData ? 0.72 : 1 }}>
         {rows.length === 0 ? (
           <div className="empty-state">No matching SQL fingerprints found.</div>
         ) : (
@@ -107,11 +130,20 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
               <tbody>
                 {rows.map((h) => {
                   const isOpen = expanded === h.sqlFingerprint;
+                  const toggle = () => setExpanded(isOpen ? null : h.sqlFingerprint);
                   return (
                     <Fragment key={h.sqlFingerprint}>
                       <tr
                         className="clickable"
-                        onClick={() => setExpanded(isOpen ? null : h.sqlFingerprint)}
+                        tabIndex={0}
+                        aria-expanded={isOpen}
+                        onClick={toggle}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggle();
+                          }
+                        }}
                       >
                         <td>{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
                         <td>

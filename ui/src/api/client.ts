@@ -41,7 +41,16 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(resp.status, errorCode, message);
   }
-  return text ? (JSON.parse(text) as T) : ({} as T);
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch (err) {
+    throw new ApiError(
+      resp.status,
+      'INVALID_JSON',
+      `Failed to parse JSON response from ${url}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 export interface StartCapturePayload {
@@ -53,7 +62,8 @@ export interface StartCapturePayload {
 }
 
 export const api = {
-  getTargetStatus: () => requestJson<TargetStatusResponse>('/api/target/status'),
+  getTargetStatus: (signal?: AbortSignal) =>
+    requestJson<TargetStatusResponse>('/api/target/status', { signal }),
   updateTargetConfig: (controlBaseUrl: string) =>
     requestJson<TargetStatusResponse>('/api/target/config', {
       method: 'PUT',
@@ -72,12 +82,14 @@ export const api = {
       ingested?: boolean;
     }>('/api/captures/stop', { method: 'POST' }),
 
-  listCaptures: async (label?: string, tag?: string) => {
+  listCaptures: async (label?: string, tag?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (label) params.set('label', label);
     if (tag) params.set('tag', tag);
     const qs = params.toString();
-    const res = await requestJson<{ captures: CaptureSummary[] }>(`/api/captures${qs ? `?${qs}` : ''}`);
+    const res = await requestJson<{ captures: CaptureSummary[] }>(`/api/captures${qs ? `?${qs}` : ''}`, {
+      signal,
+    });
     return res.captures;
   },
   patchCapture: (captureId: string, body: { label?: string; tags?: string[] }) =>
@@ -95,12 +107,13 @@ export const api = {
       { method: 'POST' },
     ),
 
-  getOverview: (captureId: string) =>
-    requestJson<CaptureOverview>(`/api/captures/${encodeURIComponent(captureId)}/overview`),
+  getOverview: (captureId: string, signal?: AbortSignal) =>
+    requestJson<CaptureOverview>(`/api/captures/${encodeURIComponent(captureId)}/overview`, { signal }),
 
   getTimeline: (
     captureId: string,
     opts?: { fromNanos?: number; toNanos?: number; route?: string; onlyContended?: boolean; limit?: number },
+    signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams();
     if (opts?.fromNanos !== undefined) params.set('fromNanos', String(Math.floor(opts.fromNanos)));
@@ -111,25 +124,29 @@ export const api = {
     const qs = params.toString();
     return requestJson<TimelineResponse>(
       `/api/captures/${encodeURIComponent(captureId)}/timeline${qs ? `?${qs}` : ''}`,
+      { signal },
     );
   },
 
-  getLeaseDetail: (captureId: string, leaseId: number) =>
+  getLeaseDetail: (captureId: string, leaseId: number, signal?: AbortSignal) =>
     requestJson<LeaseDetailResponse>(
       `/api/captures/${encodeURIComponent(captureId)}/leases/${leaseId}`,
+      { signal },
     ),
 
-  getLocks: (captureId: string) =>
-    requestJson<LocksResponse>(`/api/captures/${encodeURIComponent(captureId)}/locks`),
+  getLocks: (captureId: string, signal?: AbortSignal) =>
+    requestJson<LocksResponse>(`/api/captures/${encodeURIComponent(captureId)}/locks`, { signal }),
 
-  getSqlHotspots: (captureId: string, sortBy = 'totalTime', nPlusOneThreshold = 5) =>
+  getSqlHotspots: (captureId: string, sortBy = 'totalTime', nPlusOneThreshold = 5, signal?: AbortSignal) =>
     requestJson<SqlHotspotsResponse>(
       `/api/captures/${encodeURIComponent(captureId)}/sql-hotspots?sortBy=${encodeURIComponent(sortBy)}&nPlusOneThreshold=${nPlusOneThreshold}`,
+      { signal },
     ),
 
-  compare: (baseId: string, targetId: string) =>
+  compare: (baseId: string, targetId: string, signal?: AbortSignal) =>
     requestJson<CompareReport>(
       `/api/compare?base=${encodeURIComponent(baseId)}&target=${encodeURIComponent(targetId)}`,
+      { signal },
     ),
 
   perfettoUrl: (captureId: string) => `/api/captures/${encodeURIComponent(captureId)}/export/perfetto`,

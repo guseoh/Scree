@@ -1,6 +1,6 @@
 import { useNavigate, useParams } from 'react-router-dom';
 import { useOverview } from '../api/queries';
-import { CompletenessBadge, ErrorBanner } from '../components/common/CommonBadges';
+import { AttributionBar, CompletenessBadge, ErrorBanner } from '../components/common/CommonBadges';
 import { categoryColor, categoryLabel, formatMs, formatNanosAsMs, formatPercent } from '../components/common/format';
 
 export function OverviewPage() {
@@ -98,34 +98,15 @@ export function OverviewPage() {
           </span>
         </div>
 
-        <svg width="100%" height="28" role="img" aria-label="Exclusive attribution stacked bar">
-          <defs>
-            <pattern id="ov-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="8" height="8" fill="#475569" fillOpacity="0.4" />
-              <line x1="0" y1="0" x2="0" y2="8" stroke="#94A3B8" strokeWidth="2" />
-            </pattern>
-          </defs>
-          {(() => {
-            let xPct = 0;
-            return o.attributionBreakdown.map((b) => {
-              const wPct = Math.max(0, b.ratio * 100);
-              const rect = (
-                <rect
-                  key={b.category}
-                  x={`${xPct}%`}
-                  y={0}
-                  width={`${wPct}%`}
-                  height={28}
-                  fill={b.category === 'UNKNOWN' ? 'url(#ov-hatch)' : categoryColor(b.category)}
-                >
-                  <title>{`${categoryLabel(b.category)}: ${formatPercent(b.ratio)} (${formatNanosAsMs(b.totalNanos)})`}</title>
-                </rect>
-              );
-              xPct += wPct;
-              return rect;
-            });
-          })()}
-        </svg>
+        <AttributionBar
+          segments={o.attributionBreakdown.map((b) => ({
+            category: b.category,
+            ratio: b.ratio,
+            detailText: formatNanosAsMs(b.totalNanos),
+          }))}
+          height={28}
+          ariaLabel="Exclusive attribution stacked bar"
+        />
 
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <table className="data-table">

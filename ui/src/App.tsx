@@ -6,6 +6,7 @@ import { useCaptures, useTargetStatus } from './api/queries';
 import { GlobalTopBar } from './components/layout/GlobalTopBar';
 import { InspectorDrawer } from './components/layout/InspectorDrawer';
 import { SidebarNav } from './components/layout/SidebarNav';
+import { ErrorBanner } from './components/common/CommonBadges';
 import { CaptureControlPage } from './pages/CaptureControlPage';
 import { ComparePage } from './pages/ComparePage';
 import { LocksPage } from './pages/LocksPage';
@@ -26,17 +27,19 @@ const queryClient = new QueryClient({
 function AppShell() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const matchCap = useMatch('/captures/:id/*');
+  const matchCap = useMatch('/captures/:id/:section');
   const capturesQuery = useCaptures();
   const targetQuery = useTargetStatus(2000);
 
   const [selectedCaptureId, setSelectedCaptureId] = useState<string | undefined>(undefined);
+  const [trackedLiveCaptureId, setTrackedLiveCaptureId] = useState<string | undefined>(undefined);
   const [inspectorLeaseId, setInspectorLeaseId] = useState<number | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark',
   );
 
   const routeCaptureId = matchCap?.params.id;
+  const routeSection = matchCap?.params.section;
   const activeCaptureId = routeCaptureId ?? selectedCaptureId ?? capturesQuery.data?.[0]?.captureId;
 
   useEffect(() => {
@@ -46,14 +49,49 @@ function AppShell() {
   }, [routeCaptureId, selectedCaptureId]);
 
   useEffect(() => {
+    setInspectorLeaseId(null);
+  }, [activeCaptureId]);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   const targetStatus = targetQuery.data;
-  const isCapturing = targetStatus?.status?.state === 'CAPTURING';
-  const liveCaptureId = isCapturing ? targetStatus?.status?.currentCapture?.captureId : undefined;
+  const targetState = targetStatus?.status?.state;
+  const isCapturing = targetState === 'CAPTURING';
+  const isDraining = targetState === 'DRAINING';
+  const serverLiveCaptureId =
+    isCapturing || isDraining ? targetStatus?.status?.currentCapture?.captureId : undefined;
 
+  useEffect(() => {
+    if (serverLiveCaptureId && serverLiveCaptureId !== trackedLiveCaptureId) {
+      setTrackedLiveCaptureId(serverLiveCaptureId);
+    }
+  }, [serverLiveCaptureId, trackedLiveCaptureId]);
+
+  const liveCaptureId = serverLiveCaptureId ?? trackedLiveCaptureId;
   const liveStream = useLiveCaptureStream(liveCaptureId, Boolean(liveCaptureId));
+
+  useEffect(() => {
+    if (
+      !serverLiveCaptureId &&
+      trackedLiveCaptureId &&
+      liveStream.captureId === trackedLiveCaptureId &&
+      (liveStream.status === 'COMPLETED' || liveStream.status === 'FAILED')
+    ) {
+      setTrackedLiveCaptureId(undefined);
+    }
+  }, [serverLiveCaptureId, trackedLiveCaptureId, liveStream.captureId, liveStream.status]);
+
+  const isLiveForCapture = (id: string) =>
+    Boolean(
+      liveCaptureId &&
+        id === liveCaptureId &&
+        (serverLiveCaptureId === id ||
+          (liveStream.captureId === id &&
+            liveStream.status !== 'COMPLETED' &&
+            liveStream.status !== 'FAILED')),
+    );
 
   const quickStart = useMutation({
     mutationFn: () =>
@@ -87,9 +125,15 @@ function AppShell() {
     setSelectedCaptureId(id);
     setInspectorLeaseId(null);
     if (routeCaptureId) {
-      navigate(`/captures/${encodeURIComponent(id)}/overview`);
+      const section =
+        routeSection === 'timeline' || routeSection === 'locks' || routeSection === 'sql'
+          ? routeSection
+          : 'overview';
+      navigate(`/captures/${encodeURIComponent(id)}/${section}`);
     }
   };
+
+  const quickError = quickStart.error ?? quickStop.error;
 
   return (
     <div className="app-shell">
@@ -99,6 +143,7 @@ function AppShell() {
         onSelectCapture={handleSelectCapture}
         targetStatus={targetStatus}
         isCapturing={isCapturing}
+        isLiveCaptureActive={Boolean(activeCaptureId && isLiveForCapture(activeCaptureId))}
         onQuickStart={() => quickStart.mutate()}
         onQuickStop={() => quickStop.mutate()}
         busy={quickStart.isPending || quickStop.isPending}
@@ -110,6 +155,7 @@ function AppShell() {
         <SidebarNav activeCaptureId={activeCaptureId} />
 
         <main className="workspace">
+          {quickError && <ErrorBanner error={quickError} />}
           <Routes>
             <Route path="/" element={<Navigate to="/captures" replace />} />
             <Route
@@ -128,7 +174,7 @@ function AppShell() {
               path="/captures/:id/timeline"
               element={
                 <TimelinePage
-                  isLiveForCapture={(id) => Boolean(liveCaptureId && id === liveCaptureId)}
+                  isLiveForCapture={isLiveForCapture}
                   liveStream={liveStream}
                   selectedLeaseId={inspectorLeaseId}
                   onSelectLease={setInspectorLeaseId}
@@ -151,6 +197,7 @@ function AppShell() {
         <InspectorDrawer
           captureId={activeCaptureId}
           leaseId={inspectorLeaseId}
+          isLive={Boolean(activeCaptureId && isLiveForCapture(activeCaptureId))}
           onClose={() => setInspectorLeaseId(null)}
           onSelectLease={setInspectorLeaseId}
         />
