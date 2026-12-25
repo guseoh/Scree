@@ -9,6 +9,7 @@ export function GlobalTopBar({
   onSelectCapture,
   targetStatus,
   isCapturing,
+  isLiveCaptureActive = false,
   onQuickStart,
   onQuickStop,
   busy,
@@ -20,6 +21,7 @@ export function GlobalTopBar({
   onSelectCapture: (id: string) => void;
   targetStatus?: TargetStatusResponse;
   isCapturing: boolean;
+  isLiveCaptureActive?: boolean;
   onQuickStart: () => void;
   onQuickStop: () => void;
   busy: boolean;
@@ -29,6 +31,7 @@ export function GlobalTopBar({
   const activeCapture = captures.find((c) => c.captureId === activeCaptureId);
   const connected = targetStatus?.connected ?? false;
   const activeInfo = targetStatus?.status?.currentCapture;
+  const exportDisabled = !activeCaptureId || isLiveCaptureActive;
 
   return (
     <header className="top-bar">
@@ -90,18 +93,33 @@ export function GlobalTopBar({
           </button>
         )}
 
-        {activeCaptureId && (
-          <a
-            className="btn btn-sm"
-            href={api.perfettoUrl(activeCaptureId)}
-            download
-            title="Export Perfetto Trace Event JSON"
-          >
-            <Download size={12} /> Perfetto
-          </a>
-        )}
+        {activeCaptureId &&
+          (exportDisabled ? (
+            <button
+              className="btn btn-sm"
+              disabled
+              title="Perfetto export is available after the capture finishes"
+              aria-label="Export Perfetto JSON (unavailable while capturing)"
+            >
+              <Download size={12} /> Perfetto
+            </button>
+          ) : (
+            <a
+              className="btn btn-sm"
+              href={api.perfettoUrl(activeCaptureId)}
+              download
+              title="Export Perfetto Trace Event JSON"
+            >
+              <Download size={12} /> Perfetto
+            </a>
+          ))}
 
-        <button className="btn btn-sm" onClick={onToggleTheme} title="Toggle dark/light theme">
+        <button
+          className="btn btn-sm"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+        >
           {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
         </button>
       </div>

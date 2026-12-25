@@ -248,7 +248,7 @@ a {
 
 .btn-primary {
   background: var(--accent-primary);
-  color: #081214;
+  color: var(--text-on-accent);
   border-color: var(--accent-primary);
   font-weight: 600;
 }
@@ -288,6 +288,19 @@ a {
 .select:focus {
   outline: none;
   border-color: var(--accent-primary);
+}
+
+.btn:focus-visible,
+.nav-item:focus-visible,
+.tab-btn:focus-visible,
+.link-btn:focus-visible,
+.input:focus-visible,
+.select:focus-visible,
+.kpi-card.clickable:focus-visible,
+tr.clickable:focus-visible,
+g[role='button']:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 .form-grid {
@@ -564,6 +577,10 @@ table.data-table tr.clickable:hover td {
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   font-size: 12px;
+}
+
+.alert-item.ERROR {
+  border-color: rgba(248, 113, 113, 0.55);
 }
 
 .alert-item.WARN {

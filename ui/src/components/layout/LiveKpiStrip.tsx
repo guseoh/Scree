@@ -9,10 +9,30 @@ export function LiveKpiStrip({
   connectionState: WsConnectionState;
 }) {
   const dropped = kpis?.droppedEvents ?? 0;
+  const dotColor =
+    connectionState === 'connected'
+      ? 'var(--status-live)'
+      : connectionState === 'reconnecting' || connectionState === 'connecting'
+        ? 'var(--cat-wait)'
+        : connectionState === 'closed'
+          ? 'var(--status-error)'
+          : 'var(--text-muted)';
+  const badgeClass =
+    connectionState === 'connected'
+      ? 'badge-live'
+      : connectionState === 'reconnecting' || connectionState === 'connecting'
+        ? 'badge-warn'
+        : connectionState === 'closed'
+          ? 'badge-error'
+          : 'badge-muted';
+
   return (
     <div className="live-strip">
-      <span className="badge badge-live">
-        <span className="dot dot-pulse" style={{ background: 'var(--status-live)' }} />
+      <span className={`badge ${badgeClass}`}>
+        <span
+          className={`dot${connectionState === 'connected' || connectionState === 'reconnecting' ? ' dot-pulse' : ''}`}
+          style={{ background: dotColor }}
+        />
         {connectionState === 'reconnecting'
           ? 'Reconnecting...'
           : connectionState === 'connected'
@@ -37,9 +57,9 @@ export function LiveKpiStrip({
         <span className="live-metric-label">Dropped</span>
         <span
           className="live-metric-value"
-          style={{ color: dropped > 0 ? 'var(--status-error)' : 'var(--text-primary)' }}
+          style={{ color: kpis && dropped > 0 ? 'var(--status-error)' : 'var(--text-primary)' }}
         >
-          {dropped.toLocaleString()}
+          {kpis ? dropped.toLocaleString() : '—'}
         </span>
       </div>
       <div className="live-metric">
@@ -60,7 +80,7 @@ export function LiveKpiStrip({
           className="live-metric-value"
           style={{ color: (kpis?.lockWaitsDelta ?? 0) > 0 ? 'var(--cat-lock)' : 'var(--text-primary)' }}
         >
-          {kpis ? kpis.lockWaitsDelta : 0}
+          {kpis ? kpis.lockWaitsDelta : '—'}
         </span>
       </div>
     </div>

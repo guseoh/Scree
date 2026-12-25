@@ -14,12 +14,14 @@ export function SidebarNav({ activeCaptureId }: { activeCaptureId?: string }) {
 
   return (
     <nav className="sidebar" aria-label="Primary navigation">
-      <NavLink to="/captures" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+      <NavLink to="/captures" end className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
         <Radio size={15} />
         <span>Capture</span>
       </NavLink>
       <NavLink
         to={hasCap ? `/captures/${cap}/overview` : '/captures'}
+        aria-disabled={!hasCap || undefined}
+        tabIndex={hasCap ? undefined : -1}
         className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
       >
         <BarChart3 size={15} />
@@ -27,6 +29,8 @@ export function SidebarNav({ activeCaptureId }: { activeCaptureId?: string }) {
       </NavLink>
       <NavLink
         to={hasCap ? `/captures/${cap}/timeline` : '/captures'}
+        aria-disabled={!hasCap || undefined}
+        tabIndex={hasCap ? undefined : -1}
         className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
       >
         <Clock size={15} />
@@ -34,6 +38,8 @@ export function SidebarNav({ activeCaptureId }: { activeCaptureId?: string }) {
       </NavLink>
       <NavLink
         to={hasCap ? `/captures/${cap}/locks` : '/captures'}
+        aria-disabled={!hasCap || undefined}
+        tabIndex={hasCap ? undefined : -1}
         className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
       >
         <Lock size={15} />
@@ -41,6 +47,8 @@ export function SidebarNav({ activeCaptureId }: { activeCaptureId?: string }) {
       </NavLink>
       <NavLink
         to={hasCap ? `/captures/${cap}/sql` : '/captures'}
+        aria-disabled={!hasCap || undefined}
+        tabIndex={hasCap ? undefined : -1}
         className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
       >
         <Database size={15} />

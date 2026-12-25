@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  categoryColor,
   formatAxisTime,
   formatCountDelta,
   formatDelta,
@@ -24,5 +25,13 @@ describe('format helpers', () => {
     expect(formatCountDelta(-5)).toBe('-5');
     expect(formatCountDelta(3)).toBe('+3');
     expect(formatCountDelta(0)).toBe('0');
+  });
+
+  it('maps attribution categories to theme CSS variables', () => {
+    expect(categoryColor('JDBC_EXECUTE')).toBe('var(--cat-jdbc-exec)');
+    expect(categoryColor('JDBC_COMMIT_ROLLBACK')).toBe('var(--cat-jdbc-tx)');
+    expect(categoryColor('JDBC_OTHER')).toBe('var(--cat-jdbc-other)');
+    expect(categoryColor('NON_JDBC_RESIDUAL')).toBe('var(--cat-residual)');
+    expect(categoryColor('UNKNOWN')).toBe('var(--cat-unknown)');
   });
 });

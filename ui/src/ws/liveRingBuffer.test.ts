@@ -76,4 +76,28 @@ describe('liveRingBuffer', () => {
     expect(lanes.map((l) => l.mysqlConnectionId)).toEqual([42, 99]);
     expect(lanes[1].leases.map((l) => l.leaseId)).toEqual([12, 10]);
   });
+
+  it('deduplicates failedAcquires by acquireAttemptId and pollGaps by range key', () => {
+    const f1 = {
+      acquireAttemptId: 101,
+      requestId: 1,
+      route: 'GET /a',
+      startOffsetNanos: 1_000_000,
+      endOffsetNanos: 5_000_000,
+      errorClass: 'SQLTransientConnectionException',
+    };
+    const f1Dup = { ...f1, endOffsetNanos: 6_000_000 };
+    const f2 = { ...f1, acquireAttemptId: 102, startOffsetNanos: 8_000_000, endOffsetNanos: 9_000_000 };
+    const g1 = { fromNanos: 10_000_000, toNanos: 20_000_000 };
+    const g2 = { fromNanos: 30_000_000, toNanos: 40_000_000 };
+
+    const snap = applySnapshot(1, [], [f1, f1Dup], [g1, g1]);
+    expect(snap.failedAcquires).toHaveLength(1);
+    expect(snap.failedAcquires[0].endOffsetNanos).toBe(6_000_000);
+    expect(snap.pollGaps).toHaveLength(1);
+
+    const tick = applyTick(snap, 2, 50_000_000, [], [f1Dup, f2], [g1, g2]);
+    expect(tick.state.failedAcquires.map((f) => f.acquireAttemptId)).toEqual([101, 102]);
+    expect(tick.state.pollGaps).toEqual([g1, g2]);
+  });
 });
