@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeftRight, Sparkles } from 'lucide-react';
+import { ArrowLeftRight, FileText, Sparkles } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { api } from '../api/client';
 import { useCaptures, useCompare } from '../api/queries';
 import { AttributionBar, ErrorBanner } from '../components/common/CommonBadges';
 import { formatCountDelta, formatDelta, formatMs } from '../components/common/format';
@@ -81,6 +82,17 @@ export function ComparePage({
     <>
       <div className="page-header">
         <h1 className="page-title">{locale === 'ko' ? '전후 비교' : 'Compare'}</h1>
+        {report && !isSelfCompare && baseId && targetId && (
+          <a
+            className="btn btn-sm"
+            href={api.markdownCompareUrl(baseId, targetId)}
+            download
+            title={locale === 'ko' ? '비교 리포트(.md) 다운로드' : 'Download comparison report (.md)'}
+          >
+            <FileText size={12} />
+            Markdown
+          </a>
+        )}
       </div>
 
       <div className="control-bar">

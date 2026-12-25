@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Play, Settings2, Sparkles, Square } from 'lucide-react';
+import { ExternalLink, Play, Settings2, Sparkles, Square, Upload } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, type StartCapturePayload } from '../api/client';
 import { useCaptures, useTargetStatus } from '../api/queries';
@@ -42,6 +42,8 @@ export function CaptureControlPage({
 
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const target = targetQuery.data;
   const connected = Boolean(target?.connected);
@@ -136,6 +138,48 @@ export function CaptureControlPage({
     onError: setError,
   });
 
+  const importMutation = useMutation({
+    mutationFn: (file: File) => api.importJsonl(file),
+    onSuccess: (imported) => {
+      setError(null);
+      notify(
+        locale === 'ko'
+          ? `JSONL 캡처(${imported.label})를 불러왔습니다.`
+          : `Imported JSONL capture (${imported.label}).`,
+        'ok',
+      );
+      void queryClient.invalidateQueries({ queryKey: ['captures'] });
+      onSelectCapture(imported.captureId);
+      navigate(`/captures/${encodeURIComponent(imported.captureId)}/overview`);
+    },
+    onError: setError,
+  });
+
+  const handleFileSelected = (file: File | null | undefined) => {
+    if (!file) return;
+    importMutation.mutate(file);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      if (!draggingFile) setDraggingFile(true);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    handleFileSelected(file);
+  };
+
   const toggleCompare = (id: string) => {
     setCompareIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
@@ -158,7 +202,30 @@ export function CaptureControlPage({
   const captures: CaptureSummary[] = capturesQuery.data ?? [];
 
   return (
-    <>
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 16,
+        borderRadius: 10,
+        outline: draggingFile ? '1.5px dashed var(--accent-primary)' : 'none',
+        outlineOffset: 6,
+        transition: 'outline-color 120ms ease',
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".jsonl,.ndjson,text/plain"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          handleFileSelected(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
       <div className="page-header">
         <h1 className="page-title">{locale === 'ko' ? '캡처' : 'Captures'}</h1>
         <div className="toolbar">
@@ -174,6 +241,21 @@ export function CaptureControlPage({
               {t.compareSelectedBtn(2)}
             </button>
           )}
+          <button
+            className="btn btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importMutation.isPending}
+            title={locale === 'ko' ? 'events.jsonl 파일 선택 또는 화면에 드롭' : 'Import events.jsonl or drop file here'}
+          >
+            <Upload size={12} />
+            {importMutation.isPending
+              ? locale === 'ko'
+                ? '가져오는 중...'
+                : 'Importing...'
+              : locale === 'ko'
+                ? 'JSONL 가져오기'
+                : 'Import JSONL'}
+          </button>
           {captures.length > 0 && (
             <button className="btn btn-sm" onClick={onSeedDemo} disabled={seedingDemo}>
               <Sparkles size={12} />
@@ -295,6 +377,6 @@ export function CaptureControlPage({
         reindexingId={reindexMutation.isPending ? reindexMutation.variables : undefined}
         deletingId={deleteMutation.isPending ? deleteMutation.variables : undefined}
       />
-    </>
+    </div>
   );
 }

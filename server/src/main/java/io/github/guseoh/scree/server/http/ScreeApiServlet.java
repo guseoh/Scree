@@ -1,7 +1,12 @@
 package io.github.guseoh.scree.server.http;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
+import io.github.guseoh.scree.analyzer.JsonlEventParser;
+import io.github.guseoh.scree.analyzer.MarkdownReportExporter;
+import io.github.guseoh.scree.analyzer.MarkdownReportExporter.SqlSummaryRow;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
+import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.server.control.DemoCaptureSeeder;
 import io.github.guseoh.scree.server.control.LiveCaptureManager;
 import io.github.guseoh.scree.server.control.TargetControlClient;
@@ -26,22 +31,27 @@ import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /** Local Web Server REST API servlet mapped to /api/* using typed immutable record DTOs. */
 public final class ScreeApiServlet extends HttpServlet {
     static final int MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+    static final int MAX_IMPORT_BODY_BYTES = 32 * 1024 * 1024;
     private static final JsonMapper JSON = new JsonMapper();
 
     private final CaptureStore store;
@@ -128,6 +138,10 @@ public final class ScreeApiServlet extends HttpServlet {
             writeRawJson(resp, proxy.statusCode(), proxy.body());
             return;
         }
+        if ("POST".equals(method) && "/captures/import".equals(path)) {
+            handleImportJsonl(req, resp);
+            return;
+        }
         if ("GET".equals(method) && "/captures".equals(path)) {
             String label = req.getParameter("label");
             String tag = req.getParameter("tag");
@@ -138,6 +152,10 @@ public final class ScreeApiServlet extends HttpServlet {
         if ("POST".equals(method) && "/demo/seed".equals(path)) {
             List<CaptureSummaryView> seeded = DemoCaptureSeeder.seed(captureManager.capturesDir(), store);
             writeJson(resp, HttpServletResponse.SC_OK, new DemoSeedResponse(seeded));
+            return;
+        }
+        if ("GET".equals(method) && "/compare/export/markdown".equals(path)) {
+            handleCompareMarkdownExport(req, resp);
             return;
         }
         if ("GET".equals(method) && "/compare".equals(path)) {
@@ -209,6 +227,10 @@ public final class ScreeApiServlet extends HttpServlet {
             } else if (segments.length == 4) {
                 if ("GET".equals(method) && "export".equals(segments[2]) && "perfetto".equals(segments[3])) {
                     handlePerfettoExport(captureId, resp);
+                    return;
+                }
+                if ("GET".equals(method) && "export".equals(segments[2]) && "markdown".equals(segments[3])) {
+                    handleMarkdownExport(captureId, resp);
                     return;
                 }
                 if ("GET".equals(method) && "leases".equals(segments[2])) {
@@ -305,6 +327,113 @@ public final class ScreeApiServlet extends HttpServlet {
         resp.getWriter().write(exported.get());
     }
 
+    private void handleMarkdownExport(String captureId, HttpServletResponse resp) throws IOException {
+        var overview = store.findOverview(captureId);
+        if (overview.isEmpty()) {
+            writeCaptureNotFound(resp, captureId);
+            return;
+        }
+        var sqlHotspots = store.findSqlHotspots(captureId, "totalTime", CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
+        var locks = store.findLocks(captureId).orElse(null);
+        List<SqlSummaryRow> sqlRows = sqlHotspots.stream()
+                .map(h -> new SqlSummaryRow(
+                        h.sqlKind(),
+                        h.sqlTemplate() != null ? h.sqlTemplate() : h.sqlFingerprint(),
+                        h.executionCount(), h.totalDurationMs(), h.p95DurationMs(),
+                        h.maxPerLeaseRepeat(), h.nPlusOneSuspectedLeases()))
+                .toList();
+        String md = MarkdownReportExporter.exportCapture(overview.get(), sqlRows, locks);
+        resp.setStatus(HttpServletResponse.SC_OK);
+        resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        resp.setContentType("text/markdown; charset=utf-8");
+        resp.setHeader("Content-Disposition", "attachment; filename=\"scree-" + captureId + "-report.md\"");
+        resp.getWriter().write(md);
+    }
+
+    private void handleCompareMarkdownExport(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String base = req.getParameter("base");
+        String target = req.getParameter("target");
+        if (base == null || base.isBlank() || target == null || target.isBlank()) {
+            writeError(resp, HttpServletResponse.SC_BAD_REQUEST,
+                    "INVALID_QUERY_PARAM", "Both 'base' and 'target' query parameters are required.");
+            return;
+        }
+        if (!CaptureIdValidator.isValid(base) || !CaptureIdValidator.isValid(target)) {
+            writeError(resp, HttpServletResponse.SC_BAD_REQUEST,
+                    "INVALID_QUERY_PARAM", "Invalid captureId in compare parameters.");
+            return;
+        }
+        String md = MarkdownReportExporter.exportCompare(store.compare(base, target));
+        resp.setStatus(HttpServletResponse.SC_OK);
+        resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        resp.setContentType("text/markdown; charset=utf-8");
+        resp.setHeader("Content-Disposition",
+                "attachment; filename=\"scree-compare-" + base + "-vs-" + target + ".md\"");
+        resp.getWriter().write(md);
+    }
+
+    private void handleImportJsonl(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String payload = readBoundedBody(req, MAX_IMPORT_BODY_BYTES);
+        if (payload.isBlank()) {
+            writeError(resp, HttpServletResponse.SC_BAD_REQUEST,
+                    "INVALID_CAPTURE_FILE", "Uploaded JSONL file is empty.");
+            return;
+        }
+        String detectedCaptureId = null;
+        boolean foundAnyEvent = false;
+        try (BufferedReader reader = new BufferedReader(new StringReader(payload))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                ScreeEvent ev;
+                try {
+                    ev = JsonlEventParser.parseLine(line);
+                } catch (RuntimeException ignored) {
+                    continue;
+                }
+                if (ev != null) {
+                    foundAnyEvent = true;
+                    if (ev instanceof CaptureStartEvent start && CaptureIdValidator.isValid(start.captureId())) {
+                        detectedCaptureId = start.captureId();
+                        break;
+                    }
+                    if (detectedCaptureId == null && CaptureIdValidator.isValid(ev.captureId())) {
+                        detectedCaptureId = ev.captureId();
+                    }
+                }
+            }
+        }
+        if (!foundAnyEvent) {
+            writeError(resp, HttpServletResponse.SC_BAD_REQUEST,
+                    "INVALID_CAPTURE_FILE", "No valid Scree JSONL events found in uploaded file.");
+            return;
+        }
+
+        String candidate = detectedCaptureId != null ? detectedCaptureId : "import-" + System.currentTimeMillis();
+        if (store.findCapture(candidate).isPresent()) {
+            candidate = candidate + "-" + UUID.randomUUID().toString().substring(0, 6);
+            if (candidate.length() > 128) {
+                candidate = "import-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            }
+        }
+
+        Path dir = captureManager.capturesDir().resolve(candidate);
+        Files.createDirectories(dir);
+        Path eventsPath = dir.resolve("events.jsonl");
+        Files.writeString(eventsPath, payload, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+
+        store.reindex(candidate, eventsPath);
+        String labelOverride = req.getParameter("label");
+        if (labelOverride != null && !labelOverride.isBlank()) {
+            store.updateCaptureMetadata(candidate, labelOverride.trim(), null);
+        }
+        CaptureSummaryView summary = store.findCapture(candidate).orElseThrow();
+        writeJson(resp, HttpServletResponse.SC_CREATED, summary);
+    }
+
     private Path resolveEventsPath(String captureId, Optional<CaptureSummaryView> existing) {
         if (existing.isPresent() && existing.get().eventsPath() != null && !existing.get().eventsPath().isBlank()) {
             return Path.of(existing.get().eventsPath());
@@ -394,6 +523,10 @@ public final class ScreeApiServlet extends HttpServlet {
     }
 
     private static String readBoundedBody(HttpServletRequest req) throws IOException {
+        return readBoundedBody(req, MAX_REQUEST_BODY_BYTES);
+    }
+
+    private static String readBoundedBody(HttpServletRequest req, int maxBytes) throws IOException {
         InputStream in = req.getInputStream();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
@@ -401,8 +534,8 @@ public final class ScreeApiServlet extends HttpServlet {
         int n;
         while ((n = in.read(buf)) >= 0) {
             total += n;
-            if (total > MAX_REQUEST_BODY_BYTES) {
-                throw new BodyTooLargeException("Request body exceeds " + MAX_REQUEST_BODY_BYTES + " bytes.");
+            if (total > maxBytes) {
+                throw new BodyTooLargeException("Request body exceeds " + maxBytes + " bytes.");
             }
             out.write(buf, 0, n);
         }

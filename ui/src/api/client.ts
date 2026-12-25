@@ -96,6 +96,15 @@ export const api = {
     const res = await requestJson<{ captures: CaptureSummary[] }>('/api/demo/seed', { method: 'POST' });
     return res.captures;
   },
+  importJsonl: async (file: File, label?: string) => {
+    const text = await file.text();
+    const qs = label ? `?label=${encodeURIComponent(label)}` : '';
+    return requestJson<CaptureSummary>(`/api/captures/import${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-ndjson' },
+      body: text,
+    });
+  },
   patchCapture: (captureId: string, body: { label?: string; tags?: string[] }) =>
     requestJson<CaptureSummary>(`/api/captures/${encodeURIComponent(captureId)}`, {
       method: 'PATCH',
@@ -154,4 +163,7 @@ export const api = {
     ),
 
   perfettoUrl: (captureId: string) => `/api/captures/${encodeURIComponent(captureId)}/export/perfetto`,
+  markdownReportUrl: (captureId: string) => `/api/captures/${encodeURIComponent(captureId)}/export/markdown`,
+  markdownCompareUrl: (baseId: string, targetId: string) =>
+    `/api/compare/export/markdown?base=${encodeURIComponent(baseId)}&target=${encodeURIComponent(targetId)}`,
 };
