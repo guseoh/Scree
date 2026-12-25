@@ -1,2 +1,2 @@
 rootProject.name = 'scree'
-include 'core', 'capture', 'testbed'
+include 'core', 'capture', 'analyzer', 'server', 'testbed'

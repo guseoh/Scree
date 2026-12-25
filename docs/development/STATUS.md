@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | **Phase 0 · 전체 설계 확정** | 아키텍처·ERD/SQLite DDL·API/WS·UI 최종 확정 및 ADR 0003/0004 | VERIFIED | PASSED · 기반 빌드/CI 및 설계 정합성 검토 | [phase-00-architecture-and-design.md](../guides/phase-00-architecture-and-design.md) |
 | **Phase 1 · Capture 코어 & 실시간 제어** | 기존 [Slice 1](slices/01-lease-capture.md) 기반 위에 `scree-core` + Lock-Free Hot Path + SQL Fingerprint + Start/Stop + 배치 flush 고도화 | VERIFIED | PASSED · 로컬 빌드·단위 15건 및 원격 CI(MySQL 8.4.9 통합 5건 포함) | [phase-01-jdbc-capture-and-lockfree.md](../guides/phase-01-jdbc-capture-and-lockfree.md) |
-| **Phase 2 · Ingest · SQLite WAL · Analyzer** | `JsonlTailIngester`, SQLite WAL 스키마/인덱스, 배타적 시간 분해, SQL/N+1, Compare | TODO | NOT_RUN | `phase-02-storage-and-attribution.md` |
+| **Phase 2 · Ingest · SQLite WAL · Analyzer** | `JsonlTailIngester`, SQLite WAL 스키마/인덱스, 배타적 시간 분해, SQL/N+1, Compare | VERIFIED | PASSED · 로컬 빌드·단위/E2E 26건 및 원격 CI(MySQL 8.4.9 통합 포함) | [phase-02-storage-and-attribution.md](../guides/phase-02-storage-and-attribution.md) |
 | **Phase 3 · MySQL 락 폴링 & 상관관계** | Performance Schema 폴러, Blocker/Waiter ↔ Lease 매핑 | TODO | NOT_RUN | `phase-03-mysql-lock-correlation.md` |
 | **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | TODO | NOT_RUN | `phase-04-realtime-streaming-and-ui.md` |
 | **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | TODO | NOT_RUN | `phase-05-spring-starter-and-osiv.md` |
@@ -37,6 +37,8 @@
 | Phase 0 문서·설계·해설 글 정합성 검토 | PASSED | `AGENTS`, `SPEC`, `architecture`, `ROADMAP`, `ADR 0001~0004`, `docs/design/*`, `docs/guides/phase-00-architecture-and-design.md` 간 링크 및 계약 정합성 확인. |
 | Phase 1 고도화 로컬 빌드·단위 테스트 | PASSED | `.\gradlew.bat --no-daemon build :testbed:compileIntegrationTestJava` 성공 (`:core:test` 5건, `:capture:test` 10건, 통합 테스트 컴파일 통과). [검증 결과](../../results/phase-01.md) |
 | Phase 1 고도화 MySQL 8.4.9 통합·원격 CI | PASSED | [CI 51687788128](https://github.com/guseoh/Scree/actions/runs/51687788128) — `ubuntu-latest`(MySQL 8.4.9 통합 5건, 1m23s) · `windows-latest`(1m11s) 통과. 로컬 Docker 미기동으로 로컬 통합 테스트는 `NOT_RUN`. |
+| Phase 2 로컬 빌드·단위/E2E 테스트 | PASSED | `.\gradlew.bat --no-daemon build :testbed:compileIntegrationTestJava` 성공 (`:analyzer:test` 7건, `:server:test` 4건, 기존 `:core:test` 5건 · `:capture:test` 10건 포함 총 26건 통과). [검증 결과](../../results/phase-02.md) |
+| Phase 2 원격 CI | PASSED | [CI 51690699182](https://github.com/guseoh/Scree/actions/runs/51690699182) — `ubuntu-latest`(1m23s, MySQL 8.4.9 통합 포함) · `windows-latest`(1m17s) 통과. |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
