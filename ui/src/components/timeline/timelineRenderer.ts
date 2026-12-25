@@ -103,7 +103,7 @@ export function renderTimeline(params: RenderTimelineParams): HitRect[] {
     ctx.stroke();
     ctx.fillStyle = palette.textMuted;
     ctx.textAlign = i === tickCount ? 'right' : i === 0 ? 'left' : 'center';
-    ctx.fillText(formatAxisTime(t), x, TOP_AXIS / 2);
+    ctx.fillText(formatAxisTime(t), i === 0 ? x + 4 : x, TOP_AXIS / 2);
   }
 
   // Poll gap vertical bands

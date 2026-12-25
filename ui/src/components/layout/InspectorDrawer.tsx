@@ -132,6 +132,9 @@ export function InspectorDrawer({
             <div
               className="mono"
               style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
                 fontSize: 11,
                 color: 'var(--text-secondary)',
                 padding: '6px 8px',
@@ -141,8 +144,10 @@ export function InspectorDrawer({
                 overflowWrap: 'anywhere',
               }}
             >
-              <span style={{ color: 'var(--text-muted)', marginRight: 6 }}>CALL SITE</span>
-              {d.callSite}
+              <span style={{ color: 'var(--text-muted)', fontSize: 10, letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+                CALL SITE
+              </span>
+              <span>{d.callSite}</span>
             </div>
           )}
 
