@@ -31,6 +31,7 @@ import io.github.guseoh.scree.core.event.LockWaitObservedEvent;
 import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.core.event.TxBoundaryEvent;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -63,9 +64,12 @@ public final class CaptureAnalyzer {
 
     public static AnalyzedCapture analyzeFile(Path eventsJsonl, int nPlusOneThreshold) throws IOException {
         List<ScreeEvent> events = new ArrayList<>();
-        for (String line : Files.readAllLines(eventsJsonl, StandardCharsets.UTF_8)) {
-            if (!line.isBlank()) {
-                events.add(JsonlEventParser.parseLine(line));
+        try (BufferedReader reader = Files.newBufferedReader(eventsJsonl, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.isBlank()) {
+                    events.add(JsonlEventParser.parseLine(line));
+                }
             }
         }
         return analyze(events, nPlusOneThreshold);
@@ -103,46 +107,11 @@ public final class CaptureAnalyzer {
                     }
                 }
                 case LeaseAcquireEvent a -> acquireEvents.add(a);
-                case JdbcExecuteEvent ex -> addOp(allOps, opsByLease, new JdbcOperationRecord(
-                        ex.eventId(), ex.leaseId(), ex.requestId(), ex.transactionId(),
-                        ex.sqlFingerprint(), ex.sqlTemplate(), ex.sqlKind(),
-                        "JDBC_EXECUTE", ex.jdbcMethod(), null, ex.outcome(),
-                        ex.error() == null ? null : ex.error().exceptionClass(),
-                        ex.error() == null ? null : ex.error().sqlState(),
-                        ex.error() == null ? null : ex.error().vendorCode(),
-                        ex.startOffsetNanos(), ex.endOffsetNanos(), ex.durationNanos()));
-                case JdbcCommitEvent c -> addOp(allOps, opsByLease, new JdbcOperationRecord(
-                        c.eventId(), c.leaseId(), c.requestId(), c.transactionId(),
-                        null, null, null,
-                        "JDBC_COMMIT", c.jdbcMethod(), null, c.outcome(),
-                        c.error() == null ? null : c.error().exceptionClass(),
-                        c.error() == null ? null : c.error().sqlState(),
-                        c.error() == null ? null : c.error().vendorCode(),
-                        c.startOffsetNanos(), c.endOffsetNanos(), c.durationNanos()));
-                case JdbcRollbackEvent r -> addOp(allOps, opsByLease, new JdbcOperationRecord(
-                        r.eventId(), r.leaseId(), r.requestId(), r.transactionId(),
-                        null, null, null,
-                        "JDBC_ROLLBACK", r.jdbcMethod(), r.rollbackScope(), r.outcome(),
-                        r.error() == null ? null : r.error().exceptionClass(),
-                        r.error() == null ? null : r.error().sqlState(),
-                        r.error() == null ? null : r.error().vendorCode(),
-                        r.startOffsetNanos(), r.endOffsetNanos(), r.durationNanos()));
-                case JdbcOtherEvent o -> addOp(allOps, opsByLease, new JdbcOperationRecord(
-                        o.eventId(), o.leaseId(), o.requestId(), o.transactionId(),
-                        null, null, null,
-                        "JDBC_OTHER", o.jdbcMethod(), null, o.outcome(),
-                        o.error() == null ? null : o.error().exceptionClass(),
-                        o.error() == null ? null : o.error().sqlState(),
-                        o.error() == null ? null : o.error().vendorCode(),
-                        o.startOffsetNanos(), o.endOffsetNanos(), o.durationNanos()));
-                case LeaseReleaseEvent rel -> addOp(allOps, opsByLease, new JdbcOperationRecord(
-                        rel.eventId(), rel.leaseId(), rel.requestId(), rel.transactionId(),
-                        null, null, null,
-                        "LEASE_RELEASE", rel.jdbcMethod(), null, rel.outcome(),
-                        rel.error() == null ? null : rel.error().exceptionClass(),
-                        rel.error() == null ? null : rel.error().sqlState(),
-                        rel.error() == null ? null : rel.error().vendorCode(),
-                        rel.startOffsetNanos(), rel.endOffsetNanos(), rel.durationNanos()));
+                case JdbcExecuteEvent ex -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(ex));
+                case JdbcCommitEvent c -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(c));
+                case JdbcRollbackEvent r -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(r));
+                case JdbcOtherEvent o -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(o));
+                case LeaseReleaseEvent rel -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(rel));
                 case LockPollSampleEvent p -> pollEvents.add(p);
                 case LockWaitObservedEvent w -> lockEvents.add(w);
             }
@@ -191,7 +160,8 @@ public final class CaptureAnalyzer {
         Map<Long, Long> txTerminalNanos = new HashMap<>();
         for (Map.Entry<Long, List<TxBoundaryEvent>> entry : txBoundaries.entrySet()) {
             List<TxBoundaryEvent> bs = entry.getValue();
-            bs.sort(Comparator.comparingLong(TxBoundaryEvent::startOffsetNanos));
+            bs.sort(Comparator.comparingLong(TxBoundaryEvent::startOffsetNanos)
+                    .thenComparingLong(TxBoundaryEvent::eventId));
             TxBoundaryEvent first = bs.getFirst();
             TxBoundaryEvent last = bs.getLast();
             String outcome = "OPEN";
@@ -221,7 +191,8 @@ public final class CaptureAnalyzer {
         transactions.sort(Comparator.comparingLong(TransactionRecord::startOffsetNanos));
 
         // Acquire attempts
-        acquireEvents.sort(Comparator.comparingLong(LeaseAcquireEvent::startOffsetNanos));
+        acquireEvents.sort(Comparator.comparingLong(LeaseAcquireEvent::startOffsetNanos)
+                .thenComparingLong(LeaseAcquireEvent::eventId));
         List<AcquireAttemptRecord> acquireAttempts = new ArrayList<>(acquireEvents.size());
         Map<Long, AcquireAttemptRecord> acquireByLease = new HashMap<>();
         List<Double> acquireWaitsMs = new ArrayList<>();
@@ -263,7 +234,8 @@ public final class CaptureAnalyzer {
             long leaseId = a.leaseId();
             List<JdbcOperationRecord> ops = opsByLease.getOrDefault(leaseId, List.of());
             ops = new ArrayList<>(ops);
-            ops.sort(Comparator.comparingLong(JdbcOperationRecord::startOffsetNanos));
+            ops.sort(Comparator.comparingLong(JdbcOperationRecord::startOffsetNanos)
+                    .thenComparingLong(JdbcOperationRecord::eventId));
 
             JdbcOperationRecord firstSuccessRelease = null;
             boolean hadFailedRelease = false;
@@ -299,8 +271,8 @@ public final class CaptureAnalyzer {
                 attributionTotals.merge(slice.attribution(), slice.durationNanos(), Long::sum);
             }
 
-            boolean osivExtended = detectOsivExtended(a.transactionId(), txTerminalNanos, leaseEnd,
-                    attribution.slices(), ops);
+            Long txEnd = a.transactionId() == null ? null : txTerminalNanos.get(a.transactionId());
+            boolean osivExtended = OsivDetector.isOsivExtended(txEnd, attribution.slices(), ops);
             String routeTemplate = formatRoute(a.requestId() == null ? null : requestById.get(a.requestId()));
 
             ConnectionLeaseRecord lease = new ConnectionLeaseRecord(
@@ -429,54 +401,6 @@ public final class CaptureAnalyzer {
         opsByLease.computeIfAbsent(op.leaseId(), ignored -> new ArrayList<>()).add(op);
     }
 
-    private static boolean detectOsivExtended(Long acquiredTxId,
-                                              Map<Long, Long> txTerminalNanos,
-                                              long leaseEnd,
-                                              List<LeaseTimeSliceRecord> slices,
-                                              List<JdbcOperationRecord> ops) {
-        if (acquiredTxId == null) {
-            return false;
-        }
-        Long txEnd = txTerminalNanos.get(acquiredTxId);
-        if (txEnd == null || txEnd >= leaseEnd) {
-            return false;
-        }
-        for (JdbcOperationRecord op : ops) {
-            if ("JDBC_EXECUTE".equals(op.category()) && op.transactionId() == null && op.startOffsetNanos() >= txEnd) {
-                return true;
-            }
-        }
-        for (LeaseTimeSliceRecord slice : slices) {
-            if (slice.attribution() == AttributionCategory.NON_JDBC_RESIDUAL
-                    && slice.endOffsetNanos() > txEnd
-                    && slice.durationNanos() > 0L) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static MatchResult matchLease(Map<Long, List<ConnectionLeaseRecord>> leasesBySession,
-                                          long connId, long pollStart, long pollEnd) {
-        List<ConnectionLeaseRecord> candidates = leasesBySession.get(connId);
-        if (candidates == null || candidates.isEmpty()) {
-            return new MatchResult(null, "UNMATCHED");
-        }
-        List<ConnectionLeaseRecord> overlapping = new ArrayList<>();
-        for (ConnectionLeaseRecord l : candidates) {
-            if (l.startOffsetNanos() <= pollEnd && l.endOffsetNanos() >= pollStart) {
-                overlapping.add(l);
-            }
-        }
-        if (overlapping.size() == 1) {
-            return new MatchResult(overlapping.getFirst().leaseId(), "MATCHED");
-        }
-        if (overlapping.size() > 1) {
-            return new MatchResult(null, "AMBIGUOUS");
-        }
-        return new MatchResult(null, "UNMATCHED");
-    }
-
     private static SqlHotspotComputation computeSqlHotspots(List<JdbcOperationRecord> allOps,
                                                             Map<Long, ConnectionLeaseRecord> leaseById,
                                                             int threshold) {
@@ -598,10 +522,22 @@ public final class CaptureAnalyzer {
         if (leases.isEmpty()) {
             return 0;
         }
-        List<long[]> points = new ArrayList<>(leases.size() * 2);
+        List<long[]> intervals = new ArrayList<>(leases.size());
         for (ConnectionLeaseRecord l : leases) {
-            points.add(new long[]{l.startOffsetNanos(), 1});
-            points.add(new long[]{l.endOffsetNanos(), -1});
+            intervals.add(new long[]{l.startOffsetNanos(), l.endOffsetNanos()});
+        }
+        return computePeakActiveLeases(intervals);
+    }
+
+    /** Sweep-line peak concurrency for half-open [start, end) intervals. */
+    public static int computePeakActiveLeases(List<long[]> intervals) {
+        if (intervals == null || intervals.isEmpty()) {
+            return 0;
+        }
+        List<long[]> points = new ArrayList<>(intervals.size() * 2);
+        for (long[] iv : intervals) {
+            points.add(new long[]{iv[0], 1});
+            points.add(new long[]{iv[1], -1});
         }
         // End (-1) before start (+1) at identical timestamps for half-open [start, end) intervals
         points.sort((a, b) -> {
@@ -658,8 +594,6 @@ public final class CaptureAnalyzer {
     private static String formatRoute(HttpRequestRecord req) {
         return (req == null || req.routeTemplate() == null) ? null : req.httpMethod() + " " + req.routeTemplate();
     }
-
-    private record MatchResult(Long leaseId, String status) {}
 
     private record SqlHotspotComputation(List<SqlHotspotRecord> hotspots, long nPlusOneSuspectedLeases) {}
 

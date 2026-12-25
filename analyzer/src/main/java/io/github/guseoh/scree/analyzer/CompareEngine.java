@@ -96,7 +96,7 @@ public final class CompareEngine {
             double targetMs = t == null ? 0.0 : round2(t.totalDurationNanos() / NANOS_PER_MS);
             String template = t != null && t.sqlTemplate() != null ? t.sqlTemplate()
                     : (b != null ? b.sqlTemplate() : null);
-            SqlDiffStatus status = classifySqlDiff(b != null, t != null, baseMs, targetMs);
+            SqlDiffStatus status = classifySqlDiff(b, t);
             sqlDiffs.add(new SqlDiff(fp, template, status, baseCount, targetCount, baseMs, targetMs));
         }
         sqlDiffs.sort(Comparator.comparingDouble(
@@ -106,17 +106,25 @@ public final class CompareEngine {
                 List.copyOf(attributionDiffs), List.copyOf(routeDiffs), List.copyOf(sqlDiffs));
     }
 
-    private static SqlDiffStatus classifySqlDiff(boolean inBase, boolean inTarget, double baseMs, double targetMs) {
-        if (inBase && !inTarget) {
+    private static SqlDiffStatus classifySqlDiff(SqlHotspotRecord base, SqlHotspotRecord target) {
+        if (base != null && target == null) {
             return SqlDiffStatus.REMOVED_IN_TARGET;
         }
-        if (!inBase && inTarget) {
+        if (base == null && target != null) {
             return SqlDiffStatus.NEW_IN_TARGET;
         }
-        if (targetMs < baseMs * 0.95) {
+        long baseNanos = base.totalDurationNanos();
+        long targetNanos = target.totalDurationNanos();
+        if (targetNanos < baseNanos * 0.95) {
             return SqlDiffStatus.IMPROVED;
         }
-        if (targetMs > baseMs * 1.05) {
+        if (targetNanos > baseNanos * 1.05) {
+            return SqlDiffStatus.REGRESSED;
+        }
+        if (target.executionCount() < base.executionCount()) {
+            return SqlDiffStatus.IMPROVED;
+        }
+        if (target.executionCount() > base.executionCount()) {
             return SqlDiffStatus.REGRESSED;
         }
         return SqlDiffStatus.UNCHANGED;

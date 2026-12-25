@@ -9,15 +9,17 @@ import io.github.guseoh.scree.core.event.NormalizedSql;
 import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.core.sql.SqlNormalizer;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Tracks a single leased JDBC Connection using concrete delegating wrapper classes
+ * (zero java.lang.reflect.Proxy, zero Object[] boxing on high-frequency PreparedStatement setters).
+ */
 final class JdbcLease {
     private final Connection delegate;
     private final CaptureSession capture;
@@ -40,144 +42,165 @@ final class JdbcLease {
     static Connection wrap(Connection delegate, CaptureSession capture, String poolName, long id,
                            CaptureSession.Observation acquired) {
         JdbcLease lease = new JdbcLease(delegate, capture, poolName, id, acquired);
-        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
-                new Class<?>[]{Connection.class}, lease::invokeConnection);
+        return new LeasedConnection(delegate, lease);
     }
 
-    private Object invokeConnection(Object proxy, Method method, Object[] args) throws Throwable {
-        String api = method.getName();
-        String type = switch (api) {
-            case "close" -> "LEASE_RELEASE";
-            case "commit" -> "JDBC_COMMIT";
-            case "rollback" -> "JDBC_ROLLBACK";
-            case "createStatement", "prepareStatement", "prepareCall", "setAutoCommit", "setReadOnly",
-                 "setTransactionIsolation", "setSavepoint", "releaseSavepoint" -> "JDBC_OTHER";
-            default -> null;
-        };
-        Object result = type == null ? invokeWrapper(proxy, delegate, method, args)
-                : observe(delegate, method, args, type, null);
-        if (result instanceof Statement statement && ("createStatement".equals(api)
-                || "prepareStatement".equals(api) || "prepareCall".equals(api))) {
-            NormalizedSql preparedSql = extractNormalizedSql(args);
-            return wrapStatement(statement, (Connection) proxy, preparedSql);
-        }
-        return result;
+    Connection rawConnection() {
+        return delegate;
     }
 
-    private Statement wrapStatement(Statement statement, Connection applicationConnection, NormalizedSql preparedSql) {
-        Class<?> api = switch (statement) {
-            case CallableStatement ignored -> CallableStatement.class;
-            case PreparedStatement ignored -> PreparedStatement.class;
-            default -> Statement.class;
-        };
-        return (Statement) Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api}, (proxy, method, args) -> {
-            String name = method.getName();
-            if (name.startsWith("execute")) {
-                NormalizedSql sql = preparedSql != null ? preparedSql : extractNormalizedSql(args);
-                return observe(statement, method, args, "JDBC_EXECUTE", sql);
-            }
-            Object result = invokeWrapper(proxy, statement, method, args);
-            if ("getConnection".equals(name) && result == delegate) {
-                return applicationConnection;
-            }
-            return result;
-        });
+    boolean isAccepting() {
+        return capture.isAccepting();
     }
 
-    private NormalizedSql extractNormalizedSql(Object[] args) {
-        if (args == null || args.length == 0 || !(args[0] instanceof String rawSql)) {
+    NormalizedSql normalizeSql(String rawSql) {
+        if (rawSql == null || !capture.isAccepting()) {
             return null;
         }
         return SqlNormalizer.normalize(rawSql, capture.sqlFingerprintMode()).orElse(null);
     }
 
-    private Object observe(Object target, Method method, Object[] args, String type, NormalizedSql sql)
-            throws Throwable {
+    Statement wrapStatement(Statement statement, Connection appConnection) {
+        if (!capture.isAccepting()) {
+            return statement;
+        }
+        try {
+            return new LeasedStatement(statement, this, appConnection);
+        } catch (Throwable failure) {
+            closeQuietly(statement, failure);
+            throw failure;
+        }
+    }
+
+    PreparedStatement wrapPrepared(PreparedStatement statement, Connection appConnection, String rawSql) {
+        if (!capture.isAccepting()) {
+            return statement;
+        }
+        try {
+            return new LeasedPreparedStatement(statement, this, appConnection, normalizeSql(rawSql));
+        } catch (Throwable failure) {
+            closeQuietly(statement, failure);
+            throw failure;
+        }
+    }
+
+    CallableStatement wrapCallable(CallableStatement statement, Connection appConnection, String rawSql) {
+        if (!capture.isAccepting()) {
+            return statement;
+        }
+        try {
+            return new LeasedCallableStatement(statement, this, appConnection, normalizeSql(rawSql));
+        } catch (Throwable failure) {
+            closeQuietly(statement, failure);
+            throw failure;
+        }
+    }
+
+    <T> T observe(String type, String methodName, int paramCount, NormalizedSql sql, SqlCall<T> action)
+            throws SQLException {
         boolean release = "LEASE_RELEASE".equals(type);
         CaptureSession.Observation call = capture.begin();
-        Object result;
+        if (call == null) {
+            return action.run();
+        }
+        T result;
         try {
-            result = invokeDelegate(target, method, args);
+            result = action.run();
         } catch (Throwable original) {
             long end = capture.now();
-            record(call, end, type, method, sql, original, 0);
+            if (release && returned.get()) {
+                capture.cancel(call);
+            } else {
+                recordSafely(call, end, type, methodName, paramCount, sql, original, 0);
+            }
             throw original;
         }
         long end = capture.now();
         if (release && !returned.compareAndSet(false, true)) {
             capture.cancel(call);
         } else {
-            record(call, end, type, method, sql, null, release ? -1 : 0);
+            recordSafely(call, end, type, methodName, paramCount, sql, null, release ? -1 : 0);
         }
         return result;
     }
 
-    private void record(CaptureSession.Observation call, long end, String type, Method method,
-                        NormalizedSql sql, Throwable failure, int leaseDelta) {
-        if (call == null) {
-            return;
-        }
-        long eventId = capture.nextEventId();
-        long start = call.start();
-        long duration = end - start;
-        String outcome = failure == null ? "SUCCESS" : "FAILURE";
-        var error = CaptureSession.safeError(failure);
-        ScreeEvent event = switch (type) {
-            case "JDBC_EXECUTE" -> new JdbcExecuteEvent(
-                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                    call.threadId(), call.requestId(), call.transactionId(), poolName, id, method.getName(),
-                    acquiredRequestId, acquiredTransactionId,
-                    sql == null ? null : sql.fingerprint(),
-                    sql == null ? null : sql.template(),
-                    sql == null ? null : sql.kind().name(),
-                    outcome, error
-            );
-            case "JDBC_COMMIT" -> new JdbcCommitEvent(
-                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                    call.threadId(), call.requestId(), call.transactionId(), poolName, id, method.getName(),
-                    acquiredRequestId, acquiredTransactionId, outcome, error
-            );
-            case "JDBC_ROLLBACK" -> new JdbcRollbackEvent(
-                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                    call.threadId(), call.requestId(), call.transactionId(), poolName, id, method.getName(),
-                    method.getParameterCount() == 0 ? "TRANSACTION" : "SAVEPOINT",
-                    acquiredRequestId, acquiredTransactionId, outcome, error
-            );
-            case "LEASE_RELEASE" -> new LeaseReleaseEvent(
-                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                    call.threadId(), call.requestId(), call.transactionId(), poolName, id, method.getName(),
-                    acquiredRequestId, acquiredTransactionId, outcome, error
-            );
-            default -> new JdbcOtherEvent(
-                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                    call.threadId(), call.requestId(), call.transactionId(), poolName, id, method.getName(),
-                    acquiredRequestId, acquiredTransactionId, outcome, error
-            );
-        };
-        capture.record(call, event, leaseDelta);
+    void observeVoid(String type, String methodName, int paramCount, NormalizedSql sql, SqlVoidCall action)
+            throws SQLException {
+        observe(type, methodName, paramCount, sql, () -> {
+            action.run();
+            return null;
+        });
     }
 
-    private static Object invokeWrapper(Object proxy, Object target, Method method, Object[] args) throws Throwable {
-        String name = method.getName();
-        if (method.getDeclaringClass() == Object.class) {
-            return switch (name) {
-                case "equals" -> proxy == args[0];
-                case "hashCode" -> System.identityHashCode(proxy);
-                default -> "Scree JDBC wrapper";
-            };
-        }
-        if (("unwrap".equals(name) || "isWrapperFor".equals(name))
-                && args[0] instanceof Class<?> type && type.isInstance(proxy)) {
-            return "unwrap".equals(name) ? proxy : true;
-        }
-        return invokeDelegate(target, method, args);
-    }
-
-    private static Object invokeDelegate(Object target, Method method, Object[] args) throws Throwable {
+    private void recordSafely(CaptureSession.Observation call, long end, String type, String methodName,
+                              int paramCount, NormalizedSql sql, Throwable failure, int leaseDelta) {
+        boolean recorded = false;
         try {
-            return method.invoke(target, args);
-        } catch (InvocationTargetException invocation) {
-            throw invocation.getCause();
+            long eventId = capture.nextEventId();
+            long start = call.start();
+            long duration = end - start;
+            String outcome = failure == null ? "SUCCESS" : "FAILURE";
+            var error = CaptureSession.safeError(failure);
+            ScreeEvent event = switch (type) {
+                case "JDBC_EXECUTE" -> new JdbcExecuteEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                        acquiredRequestId, acquiredTransactionId,
+                        sql == null ? null : sql.fingerprint(),
+                        sql == null ? null : sql.template(),
+                        sql == null ? null : sql.kind().name(),
+                        outcome, error
+                );
+                case "JDBC_COMMIT" -> new JdbcCommitEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                        acquiredRequestId, acquiredTransactionId, outcome, error
+                );
+                case "JDBC_ROLLBACK" -> new JdbcRollbackEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                        paramCount == 0 ? "TRANSACTION" : "SAVEPOINT",
+                        acquiredRequestId, acquiredTransactionId, outcome, error
+                );
+                case "LEASE_RELEASE" -> new LeaseReleaseEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                        acquiredRequestId, acquiredTransactionId, outcome, error
+                );
+                default -> new JdbcOtherEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                        acquiredRequestId, acquiredTransactionId, outcome, error
+                );
+            };
+            capture.record(call, event, leaseDelta);
+            recorded = true;
+        } catch (RuntimeException suppressed) {
+            if (failure != null) {
+                failure.addSuppressed(suppressed);
+            }
+        } finally {
+            if (!recorded) {
+                capture.cancel(call);
+            }
         }
+    }
+
+    private static void closeQuietly(Statement statement, Throwable failure) {
+        try {
+            statement.close();
+        } catch (SQLException | RuntimeException suppressed) {
+            failure.addSuppressed(suppressed);
+        }
+    }
+
+    @FunctionalInterface
+    interface SqlCall<T> {
+        T run() throws SQLException;
+    }
+
+    @FunctionalInterface
+    interface SqlVoidCall {
+        void run() throws SQLException;
     }
 }

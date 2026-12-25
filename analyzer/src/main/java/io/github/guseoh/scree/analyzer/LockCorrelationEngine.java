@@ -104,20 +104,23 @@ public final class LockCorrelationEngine {
             nodes.putIfAbsent(blockerNode.nodeId(), blockerNode);
 
             LockPollSampleRecord sample = sampleById.get(e.pollId());
-            long observedAt = sample != null ? sample.startOffsetNanos() : 0L;
+            Long observedAt = sample != null ? sample.startOffsetNanos() : null;
             String key = waiterNode.nodeId() + "->" + blockerNode.nodeId() + "|"
                     + nullToEmpty(e.lockTable()) + "|" + nullToEmpty(e.lockIndex()) + "|"
                     + nullToEmpty(e.lockType()) + "|" + nullToEmpty(e.lockMode());
             EdgeAccum acc = edgeAccums.computeIfAbsent(key, ignored -> new EdgeAccum(
                     waiterNode.nodeId(), blockerNode.nodeId(),
                     e.waiterMappingStatus(), e.blockerMappingStatus(),
-                    e.lockTable(), e.lockIndex(), e.lockType(), e.lockMode(), observedAt));
+                    e.lockTable(), e.lockIndex(), e.lockType(), e.lockMode()));
             acc.observedSamples++;
-            if (observedAt < acc.firstObservedNanos) {
-                acc.firstObservedNanos = observedAt;
-            }
-            if (observedAt > acc.lastObservedNanos) {
-                acc.lastObservedNanos = observedAt;
+            if (observedAt != null) {
+                if (!acc.hasTimestamp || observedAt < acc.firstObservedNanos) {
+                    acc.firstObservedNanos = observedAt;
+                }
+                if (!acc.hasTimestamp || observedAt > acc.lastObservedNanos) {
+                    acc.lastObservedNanos = observedAt;
+                }
+                acc.hasTimestamp = true;
             }
         }
 
@@ -219,11 +222,12 @@ public final class LockCorrelationEngine {
         final String lockType;
         final String lockMode;
         int observedSamples;
+        boolean hasTimestamp;
         long firstObservedNanos;
         long lastObservedNanos;
 
         EdgeAccum(String waiterNodeId, String blockerNodeId, String waiterStatus, String blockerStatus,
-                  String lockTable, String lockIndex, String lockType, String lockMode, long firstObservedNanos) {
+                  String lockTable, String lockIndex, String lockType, String lockMode) {
             this.waiterNodeId = waiterNodeId;
             this.blockerNodeId = blockerNodeId;
             this.waiterStatus = waiterStatus;
@@ -232,8 +236,6 @@ public final class LockCorrelationEngine {
             this.lockIndex = lockIndex;
             this.lockType = lockType;
             this.lockMode = lockMode;
-            this.firstObservedNanos = firstObservedNanos;
-            this.lastObservedNanos = firstObservedNanos;
         }
     }
 }

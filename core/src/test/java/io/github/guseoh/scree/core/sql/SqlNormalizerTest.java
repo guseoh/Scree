@@ -73,4 +73,29 @@ class SqlNormalizerTest {
         assertEquals(SqlNormalizer.MAX_TEMPLATE_LENGTH, truncated.template().length());
         assertEquals(16, truncated.fingerprint().length());
     }
+
+    @Test
+    void masksMysqlDoubleQuotedStringsHashCommentsScientificNotationAndPreservesBackticks() {
+        String sql = """
+                # secret hash comment
+                SELECT `2025_sales`, `user's_col` FROM orders
+                WHERE email = "alice@example.com" AND ratio > 1.5e-10 AND frac = .5 AND big = 1e5
+                """;
+        NormalizedSql result = SqlNormalizer.normalize(sql, SqlFingerprintMode.NORMALIZED).orElseThrow();
+        assertEquals(SqlKind.SELECT, result.kind());
+        assertEquals("SELECT `2025_sales`, `user's_col` FROM orders WHERE email = ? AND ratio > ? AND frac = ? AND big = ?",
+                result.template());
+        assertFalse(result.template().contains("secret"));
+        assertFalse(result.template().contains("alice@example.com"));
+        assertFalse(result.template().contains("e-10"));
+        assertFalse(result.template().contains("e5"));
+    }
+
+    @Test
+    void classifiesDoubleParenthesizedAndParenAttachedKeywords() {
+        assertEquals(SqlKind.SELECT,
+                SqlNormalizer.normalize("((SELECT 1))", SqlFingerprintMode.NORMALIZED).orElseThrow().kind());
+        assertEquals(SqlKind.SELECT,
+                SqlNormalizer.normalize("SELECT(1)", SqlFingerprintMode.NORMALIZED).orElseThrow().kind());
+    }
 }

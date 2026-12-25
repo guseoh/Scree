@@ -78,4 +78,22 @@ class CaptureControllerTest {
             assertEquals(started.captureId(), controller.lastCompleted().captureId());
         }
     }
+
+    @Test
+    void invalidStartRequestLeavesControllerIdleAndStartAfterCloseThrows() throws Exception {
+        CaptureController controller = new CaptureController(
+                temp, "test-app", "hikari-main", 4, CaptureController.PoolMetricsSupplier.NONE);
+        try {
+            assertThrows(IllegalArgumentException.class, () -> controller.start(new CaptureController.StartRequest(
+                    "bad-duration", List.of(), 0, 64, SqlFingerprintMode.NORMALIZED, null)));
+            assertEquals("IDLE", controller.status().state());
+            assertThrows(IllegalArgumentException.class, () -> controller.start(new CaptureController.StartRequest(
+                    "bad-cap", List.of(), null, -1, SqlFingerprintMode.NORMALIZED, null)));
+            assertEquals("IDLE", controller.status().state());
+        } finally {
+            controller.close();
+        }
+        assertThrows(IllegalStateException.class, () -> controller.start(new CaptureController.StartRequest(
+                "after-close", List.of(), 5, 64, SqlFingerprintMode.NORMALIZED, null)));
+    }
 }

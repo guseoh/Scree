@@ -37,7 +37,7 @@ public final class JsonlEventParser {
         String type = requiredText(n, "type");
         long start = n.path("startOffsetNanos").asLong();
         long end = n.path("endOffsetNanos").asLong();
-        long duration = n.has("durationNanos") ? n.path("durationNanos").asLong() : (end - start);
+        long duration = n.hasNonNull("durationNanos") ? n.path("durationNanos").asLong() : (end - start);
 
         return switch (type) {
             case "CAPTURE_START" -> new CaptureStartEvent(

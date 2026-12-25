@@ -7,18 +7,20 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.Writer;
 
-/** Jackson 3 serializer for ScreeEvent v2 records and meta.json summaries. */
+/** Shared Jackson 3 serializer for ScreeEvent v2 records, control API payloads, and meta.json. */
 final class ScreeEventJson {
-    private final JsonMapper mapper = JsonMapper.builder()
+    static final JsonMapper MAPPER = JsonMapper.builder()
             .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_NULL))
             .build();
 
-    void writeLine(Writer output, ScreeEvent event) throws IOException {
-        output.write(mapper.writeValueAsString(event));
+    private ScreeEventJson() {}
+
+    static void writeLine(Writer output, ScreeEvent event) throws IOException {
+        output.write(MAPPER.writeValueAsString(event));
         output.write('\n');
     }
 
-    String toJson(Object value) {
-        return mapper.writeValueAsString(value);
+    static String toJson(Object value) {
+        return MAPPER.writeValueAsString(value);
     }
 }

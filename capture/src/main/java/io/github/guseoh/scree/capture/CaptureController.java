@@ -36,6 +36,7 @@ public final class CaptureController implements AutoCloseable {
     private final AtomicReference<CaptureSession> active = new AtomicReference<>();
 
     private volatile State state = State.IDLE;
+    private volatile boolean closed;
     private volatile Integer activeDurationLimitSec;
     private volatile ScheduledFuture<?> autoStopTask;
     private volatile MySqlLockPoller activePoller;
@@ -61,10 +62,8 @@ public final class CaptureController implements AutoCloseable {
         this.poolMetrics = poolMetrics == null ? PoolMetricsSupplier.NONE : poolMetrics;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
         this.monitorConnectionFactory = monitorConnectionFactory;
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = Thread.ofPlatform().daemon().name("scree-capture-timer").unstarted(runnable);
-            return thread;
-        });
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable ->
+                Thread.ofPlatform().daemon().name("scree-capture-timer").unstarted(runnable));
     }
 
     /** Fast-path lookup called on every JDBC/HTTP/TX boundary. Returns null when IDLE. */
@@ -74,34 +73,43 @@ public final class CaptureController implements AutoCloseable {
 
     public StartResult start(StartRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
+        if (request.durationSeconds() != null && request.durationSeconds() <= 0) {
+            throw new IllegalArgumentException("durationSeconds must be positive");
+        }
+        int capacity = request.bufferCapacity() == null ? CaptureConfig.DEFAULT_CAPACITY : request.bufferCapacity();
+        SqlFingerprintMode mode = request.sqlFingerprintMode() == null
+                ? SqlFingerprintMode.NORMALIZED : request.sqlFingerprintMode();
+        Integer pollInterval = (monitorConnectionFactory != null
+                && request.lockPolling() != null && request.lockPolling().enabled())
+                ? MySqlLockPoller.clampInterval(
+                        request.lockPolling().intervalMs() == null
+                                ? MySqlLockPoller.DEFAULT_INTERVAL_MS
+                                : request.lockPolling().intervalMs())
+                : null;
+        // Validate and construct CaptureConfig BEFORE changing controller state so invalid requests leave IDLE intact.
+        CaptureConfig config = new CaptureConfig(
+                request.label(),
+                request.tags(),
+                capacity,
+                drainTimeout,
+                CaptureConfig.DEFAULT_FLUSH_INTERVAL,
+                CaptureConfig.DEFAULT_FLUSH_BATCH_SIZE,
+                mode,
+                poolName,
+                maxPoolSize,
+                pollInterval
+        );
+
         synchronized (lifecycleLock) {
+            if (closed) {
+                throw new IllegalStateException("CaptureController is closed");
+            }
             if (active.get() != null || state == State.STARTING || state == State.DRAINING) {
                 throw new CaptureAlreadyRunningException("A capture session is already running");
             }
             state = State.STARTING;
             String captureId = generateCaptureId();
             Path eventsPath = capturesDir.resolve(captureId).resolve("events.jsonl");
-            int capacity = request.bufferCapacity() == null ? CaptureConfig.DEFAULT_CAPACITY : request.bufferCapacity();
-            SqlFingerprintMode mode = request.sqlFingerprintMode() == null
-                    ? SqlFingerprintMode.NORMALIZED : request.sqlFingerprintMode();
-            Integer pollInterval = (request.lockPolling() != null && request.lockPolling().enabled())
-                    ? MySqlLockPoller.clampInterval(
-                            request.lockPolling().intervalMs() == null
-                                    ? MySqlLockPoller.DEFAULT_INTERVAL_MS
-                                    : request.lockPolling().intervalMs())
-                    : null;
-            CaptureConfig config = new CaptureConfig(
-                    request.label(),
-                    request.tags(),
-                    capacity,
-                    drainTimeout,
-                    CaptureConfig.DEFAULT_FLUSH_INTERVAL,
-                    CaptureConfig.DEFAULT_FLUSH_BATCH_SIZE,
-                    mode,
-                    poolName,
-                    maxPoolSize,
-                    pollInterval
-            );
             CaptureSession session;
             try {
                 session = CaptureSession.open(captureId, eventsPath, config);
@@ -109,18 +117,39 @@ public final class CaptureController implements AutoCloseable {
                 state = State.FAILED;
                 throw failure;
             }
-            active.set(session);
-            activeDurationLimitSec = request.durationSeconds();
-            if (pollInterval != null && monitorConnectionFactory != null) {
-                MySqlLockPoller poller = new MySqlLockPoller(session, monitorConnectionFactory, pollInterval);
-                activePoller = poller;
-                poller.start();
+            MySqlLockPoller poller = null;
+            try {
+                active.set(session);
+                activeDurationLimitSec = request.durationSeconds();
+                if (pollInterval != null && monitorConnectionFactory != null) {
+                    poller = new MySqlLockPoller(session, monitorConnectionFactory, pollInterval);
+                    activePoller = poller;
+                    poller.start();
+                }
+                if (request.durationSeconds() != null) {
+                    autoStopTask = scheduler.schedule(this::stopQuietly, request.durationSeconds(), TimeUnit.SECONDS);
+                }
+                state = State.CAPTURING;
+                return new StartResult(captureId, state.name(), eventsPath.toString());
+            } catch (RuntimeException failure) {
+                activePoller = null;
+                active.set(null);
+                activeDurationLimitSec = null;
+                state = State.FAILED;
+                if (poller != null) {
+                    try {
+                        poller.close();
+                    } catch (RuntimeException suppressed) {
+                        failure.addSuppressed(suppressed);
+                    }
+                }
+                try {
+                    session.close();
+                } catch (RuntimeException suppressed) {
+                    failure.addSuppressed(suppressed);
+                }
+                throw failure;
             }
-            state = State.CAPTURING;
-            if (request.durationSeconds() != null && request.durationSeconds() > 0) {
-                autoStopTask = scheduler.schedule(this::stopQuietly, request.durationSeconds(), TimeUnit.SECONDS);
-            }
-            return new StartResult(captureId, state.name(), eventsPath.toString());
         }
     }
 
@@ -143,25 +172,41 @@ public final class CaptureController implements AutoCloseable {
             active.set(null);
             activeDurationLimitSec = null;
         }
-        // Stop poller before sealing session so the final poll sample drains cleanly with inFlight == 0.
-        if (poller != null) {
-            poller.close();
+        try {
+            // Stop poller before sealing session so the final poll sample drains cleanly with inFlight == 0.
+            if (poller != null) {
+                try {
+                    poller.close();
+                } catch (RuntimeException ignored) {
+                    // Always proceed to close the session and return controller to IDLE.
+                }
+            }
+            session.close();
+            CaptureSession.Summary summary = session.summary();
+            String finalState = (!summary.writerFailed() && !summary.drainTimedOut())
+                    ? State.COMPLETED.name() : State.FAILED.name();
+            String completeness = summary.drained() ? "COMPLETE" : "INCOMPLETE";
+            StopResult result = new StopResult(session.captureId(), finalState, completeness, summary);
+            synchronized (lifecycleLock) {
+                lastCompleted = result;
+            }
+            return result;
+        } finally {
+            synchronized (lifecycleLock) {
+                state = State.IDLE;
+            }
         }
-        session.close();
-        CaptureSession.Summary summary = session.summary();
-        String finalState = summary.complete() || (!summary.writerFailed() && !summary.drainTimedOut())
-                ? State.COMPLETED.name() : State.FAILED.name();
-        String completeness = summary.drained() ? "COMPLETE" : "INCOMPLETE";
-        StopResult result = new StopResult(session.captureId(), finalState, completeness, summary);
-        synchronized (lifecycleLock) {
-            lastCompleted = result;
-            state = State.IDLE;
-        }
-        return result;
     }
 
     public StatusSnapshot status() {
-        CaptureSession session = active.get();
+        State currentState;
+        CaptureSession session;
+        Integer limitSec;
+        synchronized (lifecycleLock) {
+            currentState = state;
+            session = active.get();
+            limitSec = activeDurationLimitSec;
+        }
         PoolMetrics metrics = poolMetrics.read();
         ActiveCaptureInfo info = null;
         if (session != null) {
@@ -171,14 +216,14 @@ public final class CaptureController implements AutoCloseable {
                     session.label(),
                     session.startedAtUtc().toString(),
                     session.elapsedMillis(),
-                    activeDurationLimitSec,
+                    limitSec,
                     summary.observed(),
                     summary.dropped(),
                     summary.openLeases()
             );
         }
         return new StatusSnapshot(
-                state.name(),
+                currentState.name(),
                 appName,
                 poolName,
                 maxPoolSize,
@@ -208,10 +253,21 @@ public final class CaptureController implements AutoCloseable {
 
     @Override
     public void close() {
+        synchronized (lifecycleLock) {
+            closed = true;
+        }
         if (active.get() != null) {
             stopQuietly();
         }
-        scheduler.shutdownNow();
+        scheduler.shutdown();
+        try {
+            if (!scheduler.awaitTermination(3, TimeUnit.SECONDS)) {
+                scheduler.shutdownNow();
+            }
+        } catch (InterruptedException interrupted) {
+            scheduler.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     public enum State {

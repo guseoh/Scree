@@ -66,6 +66,17 @@ class CaptureControlFilterTest {
                     """);
             assertEquals(400, invalid.status());
             assertEquals("INVALID_CAPTURE_CONFIG", invalid.json().path("errorCode").asString());
+
+            ResponseResult hugeCap = invoke(filter, "POST", "/internal/scree/captures/start", "127.0.0.1",
+                    """
+                    {"bufferCapacity":2000000000}
+                    """);
+            assertEquals(400, hugeCap.status());
+            assertEquals("INVALID_CAPTURE_CONFIG", hugeCap.json().path("errorCode").asString());
+
+            ResponseResult badRoot = invoke(filter, "POST", "/internal/scree/captures/start", "127.0.0.1", "[]");
+            assertEquals(400, badRoot.status());
+            assertEquals("INVALID_CAPTURE_CONFIG", badRoot.json().path("errorCode").asString());
         }
     }
 
