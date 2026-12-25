@@ -46,7 +46,7 @@ public final class LiveCaptureManager implements AutoCloseable {
         this.store = Objects.requireNonNull(store, "store");
         this.targetClient = Objects.requireNonNull(targetClient, "targetClient");
         this.liveStreamHub = Objects.requireNonNull(liveStreamHub, "liveStreamHub");
-        this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath().normalize();
+        this.capturesDir = canonicalize(Objects.requireNonNull(capturesDir, "capturesDir"));
         this.tickInterval = tickInterval == null ? LiveTickAggregator.DEFAULT_TICK_INTERVAL : tickInterval;
     }
 
@@ -126,15 +126,19 @@ public final class LiveCaptureManager implements AutoCloseable {
 
     /** Ensures target-supplied eventsPath resolves strictly inside capturesDir and targets events.jsonl. */
     public Path validateEventsPath(String eventsPathRaw) {
-        Path normalized = Path.of(eventsPathRaw).toAbsolutePath().normalize();
-        if (!normalized.startsWith(capturesDir) || !normalized.getFileName().toString().equals("events.jsonl")) {
-            throw new IllegalArgumentException("eventsPath must reside inside " + capturesDir + " and be named events.jsonl");
+        Path root = canonicalize(capturesDir);
+        Path rawNormalized = Path.of(eventsPathRaw).toAbsolutePath().normalize();
+        if (!"events.jsonl".equals(rawNormalized.getFileName() != null ? rawNormalized.getFileName().toString() : null)) {
+            throw new IllegalArgumentException("eventsPath must reside inside " + root + " and be named events.jsonl");
         }
-        if (Files.exists(normalized)) {
+        Path canonical = canonicalize(rawNormalized);
+        if (!canonical.startsWith(root) || !canonical.getFileName().toString().equals("events.jsonl")) {
+            throw new IllegalArgumentException("eventsPath must reside inside " + root + " and be named events.jsonl");
+        }
+        if (Files.exists(rawNormalized)) {
             try {
-                Path realCaptures = capturesDir.toRealPath();
-                Path realFile = normalized.toRealPath();
-                if (!realFile.startsWith(realCaptures)) {
+                Path realFile = rawNormalized.toRealPath();
+                if (!realFile.startsWith(root)) {
                     throw new IllegalArgumentException("eventsPath escapes capturesDir via symlink");
                 }
                 return realFile;
@@ -142,7 +146,7 @@ public final class LiveCaptureManager implements AutoCloseable {
                 throw new IllegalArgumentException("Cannot resolve eventsPath: " + e.getMessage(), e);
             }
         }
-        return normalized;
+        return canonical;
     }
 
     public ProxyResponse stopCapture() {
@@ -220,18 +224,10 @@ public final class LiveCaptureManager implements AutoCloseable {
         if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
             return;
         }
-        Path eventsPath = Path.of(eventsPathRaw).toAbsolutePath().normalize();
-        try {
-            Path realRoot = Files.exists(capturesDir) ? capturesDir.toRealPath() : capturesDir;
-            Path realEvents = Files.exists(eventsPath) ? eventsPath.toRealPath() : eventsPath;
-            if (!realEvents.startsWith(realRoot)) {
-                return;
-            }
-            eventsPath = realEvents;
-        } catch (IOException e) {
-            if (!eventsPath.startsWith(capturesDir)) {
-                return;
-            }
+        Path root = canonicalize(capturesDir);
+        Path eventsPath = canonicalize(Path.of(eventsPathRaw));
+        if (!eventsPath.startsWith(root)) {
+            return;
         }
         Path parent = eventsPath.getParent();
         if (parent == null) {
@@ -276,11 +272,12 @@ public final class LiveCaptureManager implements AutoCloseable {
         if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
             return;
         }
-        Path parent = Path.of(eventsPathRaw).toAbsolutePath().normalize().getParent();
+        Path root = canonicalize(capturesDir);
+        Path parent = canonicalize(Path.of(eventsPathRaw)).getParent();
         if (parent == null || !Files.exists(parent)) {
             return;
         }
-        if (!parent.startsWith(capturesDir) || parent.equals(capturesDir)) {
+        if (!parent.startsWith(root) || parent.equals(root)) {
             return;
         }
         try (Stream<Path> walk = Files.walk(parent)) {
@@ -288,6 +285,29 @@ public final class LiveCaptureManager implements AutoCloseable {
                 Files.deleteIfExists(p);
             }
         }
+    }
+
+    private static Path canonicalize(Path path) {
+        Path abs = path.toAbsolutePath().normalize();
+        if (Files.exists(abs)) {
+            try {
+                return abs.toRealPath();
+            } catch (IOException ignored) {
+                return abs;
+            }
+        }
+        Path cursor = abs;
+        while (cursor != null && !Files.exists(cursor)) {
+            cursor = cursor.getParent();
+        }
+        if (cursor != null) {
+            try {
+                return cursor.toRealPath().resolve(cursor.relativize(abs)).normalize();
+            } catch (IOException ignored) {
+                return abs;
+            }
+        }
+        return abs;
     }
 
     @Override
