@@ -57,6 +57,9 @@
 ## 4. 빌드 및 원격 CI 검증
 
 - **로컬 검증**:
-  - `.\gradlew.bat --no-daemon publishToMavenLocal build :testbed:compileIntegrationTestJava` (실행 후 최신 결과 기록)
-  - 로컬 Docker 미기동으로 실제 MySQL 8.4.9 `:testbed:integrationTest`(`TestbedMysqlTest` 10건 + `Phase6MysqlExperimentsTest` 3건 = 총 13건)는 GitHub Actions `ubuntu-latest` CI에서 검증한다.
-- **원격 CI**: PR #13 CI 통과 후 실행 링크와 소요 시간을 이곳에 기록한다.
+  - `.\gradlew.bat --no-daemon publishToMavenLocal build :testbed:compileIntegrationTestJava` — **`BUILD SUCCESSFUL in 1m 13s`** (`scree-core`, `scree-capture`, `scree-spring-boot-starter` 로컬 Maven 배포 + Java 단위/통합 테스트 **50건** 통과: `core` 7, `capture` 16, `analyzer` 10, `server` 7, `starter` 10).
+  - 로컬 Docker 미기동으로 실제 MySQL 8.4.9 `:testbed:integrationTest`는 원격 CI에서 검증했다.
+- **원격 CI (HEAD `bf13233`)**:
+  - [CI Run 51758586396](https://github.com/guseoh/Scree/actions/runs/51758586396) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51758586396/job/160008162600): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/통합 50건 + 실제 MySQL 8.4.9 `:testbed:integrationTest` **13건** (`TestbedMysqlTest` 10건 + `Phase6MysqlExperimentsTest` 3건: N+1 vs Fetch Join, InnoDB 핫 로우 락 300ms vs 10ms, 외부 I/O 내/외부) 통과 (1m 51s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51758586396/job/160008162235): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/통합 50건 통과 (2m 10s)
