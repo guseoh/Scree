@@ -3,6 +3,7 @@ package io.github.guseoh.scree.server.control;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -87,14 +88,16 @@ public final class DemoCaptureSeeder {
         b.tx(10L, 1L, 100L, "JPA", "AFTER_BEGIN", "SUCCESS", 15);
         b.exec(10L, 1L, 100L, 1L, 1L, 100L,
                 "SELECT id, stock_qty FROM inventory WHERE sku_id = 1001 FOR UPDATE", 18, 30);
-        // 260ms NON_JDBC_RESIDUAL gap (external PG payment call inside @Transactional!)
+        // 255ms observed outbound HTTP payment call inside @Transactional -> attributed as EXTERNAL_IO_OBSERVED!
+        b.externalIo(10L, 1L, 100L, "HTTP_CLIENT", "POST", "pg.payments.example", "/v1/charges", 200, "SUCCESS", 32, 287);
         b.exec(10L, 1L, 100L, 1L, 1L, 100L,
                 "UPDATE inventory SET stock_qty = stock_qty - 1 WHERE sku_id = 1001", 290, 302);
         b.exec(10L, 1L, 100L, 1L, 1L, 100L,
                 "INSERT INTO orders (customer_id, total_amount, status) VALUES (77, 49000, 'PAID')", 304, 316);
         b.commit(10L, 1L, 100L, 1L, 1L, 100L, 318, 326);
         b.tx(10L, 1L, 100L, "JPA", "AFTER_COMMIT", "SUCCESS", 327);
-        b.release(10L, 1L, null, 1L, 1L, 100L, 328, 330);
+        b.release(10L, 1L, null, 1L, 1L, 100L, 328, 330,
+                "io.pawcycle.checkout.CheckoutService.placeOrder(CheckoutService.java:84)");
         b.http(10L, 1L, "POST", "/api/orders/checkout", 200, "SUCCESS", 8, 334, null);
 
         // Lease #2 (Conn #102): Waiter blocked on inventory.PRIMARY lock held by Conn #101
@@ -107,7 +110,8 @@ public final class DemoCaptureSeeder {
                 "UPDATE inventory SET stock_qty = stock_qty - 1 WHERE sku_id = 1001", 340, 352);
         b.commit(11L, 2L, 101L, 2L, 2L, 101L, 354, 362);
         b.tx(11L, 2L, 101L, "JPA", "AFTER_COMMIT", "SUCCESS", 363);
-        b.release(11L, 2L, null, 2L, 2L, 101L, 364, 366);
+        b.release(11L, 2L, null, 2L, 2L, 101L, 364, 366,
+                "io.pawcycle.checkout.CheckoutService.placeOrder(CheckoutService.java:84)");
         b.http(11L, 2L, "POST", "/api/orders/checkout", 200, "SUCCESS", 38, 370, null);
 
         // Lease #3 (Conn #103): Second waiter blocked on Conn #101 -> then Conn #102
@@ -143,7 +147,8 @@ public final class DemoCaptureSeeder {
         }
         b.commit(14L, 5L, 103L, 4L, 5L, 103L, c + 2, c + 8);
         b.tx(14L, 5L, 103L, "JPA", "AFTER_COMMIT", "SUCCESS", c + 9);
-        b.release(14L, 5L, null, 4L, 5L, 103L, c + 10, c + 12);
+        b.release(14L, 5L, null, 4L, 5L, 103L, c + 10, c + 12,
+                "io.pawcycle.order.OrderQueryService.loadOrderSummary(OrderQueryService.java:51)");
         b.http(14L, 5L, "GET", "/api/orders/summary", 200, "SUCCESS", 118, c + 16, null);
 
         // Lease #5 (Conn #102 reused): OSIV Extended hold + post-commit lazy load
@@ -157,7 +162,8 @@ public final class DemoCaptureSeeder {
         // OSIV keeps connection open after commit, runs lazy query outside TX, plus 75ms serialization residual
         b.exec(15L, 6L, null, 5L, 6L, 104L,
                 "SELECT id, order_id, sku_id, qty FROM order_items WHERE order_id = 501", 510, 524);
-        b.release(15L, 6L, null, 5L, 6L, 104L, 595, 598);
+        b.release(15L, 6L, null, 5L, 6L, 104L, 595, 598,
+                "io.pawcycle.order.OrderController.getOrder(OrderController.java:42)");
         b.http(15L, 6L, "GET", "/api/orders/{id}", 200, "SUCCESS", 428, 602, null);
 
         // Lease #6 (Conn #101 reused): Second N+1 request to make SQL hotspot stats rich
@@ -316,9 +322,21 @@ public final class DemoCaptureSeeder {
         }
 
         void release(long tid, Long req, Long txId, long leaseId, Long acqReq, Long acqTx, long sMs, long eMs) {
+            release(tid, req, txId, leaseId, acqReq, acqTx, sMs, eMs, null);
+        }
+
+        void release(long tid, Long req, Long txId, long leaseId, Long acqReq, Long acqTx,
+                     long sMs, long eMs, String callSite) {
             events.add(new LeaseReleaseEvent(ScreeEvent.SCHEMA_VERSION, cid, ++eid, "LEASE_RELEASE",
                     sMs * MS, eMs * MS, (eMs - sMs) * MS, tid, req, txId,
-                    pool, leaseId, "close", acqReq, acqTx, "SUCCESS", null));
+                    pool, leaseId, "close", acqReq, acqTx, "SUCCESS", null, callSite));
+        }
+
+        void externalIo(long tid, Long req, Long txId, String ioType, String method,
+                        String host, String path, int status, String outcome, long sMs, long eMs) {
+            events.add(new ExternalIoEvent(ScreeEvent.SCHEMA_VERSION, cid, ++eid, "EXTERNAL_IO",
+                    sMs * MS, eMs * MS, (eMs - sMs) * MS, tid, req, txId,
+                    ioType, method, host, path, status, outcome, null));
         }
 
         void http(long tid, Long req, String method, String route, int status, String outcome,

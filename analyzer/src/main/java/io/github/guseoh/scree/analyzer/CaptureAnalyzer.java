@@ -19,6 +19,7 @@ import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.TransactionRecord;
 import io.github.guseoh.scree.analyzer.model.AttributionCategory;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -112,6 +113,8 @@ public final class CaptureAnalyzer {
         private final List<LeaseAcquireEvent> acquireEvents = new ArrayList<>();
         private final Map<Long, List<JdbcOperationRecord>> opsByLease = new HashMap<>();
         private final List<JdbcOperationRecord> allOps = new ArrayList<>();
+        private final List<ExternalIoEvent> externalIoEvents = new ArrayList<>();
+        private final Map<Long, String> callSiteByLease = new HashMap<>();
         private final List<LockPollSampleEvent> pollEvents = new ArrayList<>();
         private final List<LockWaitObservedEvent> lockEvents = new ArrayList<>();
 
@@ -144,7 +147,13 @@ public final class CaptureAnalyzer {
                 case JdbcCommitEvent c -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(c));
                 case JdbcRollbackEvent r -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(r));
                 case JdbcOtherEvent o -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(o));
-                case LeaseReleaseEvent rel -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(rel));
+                case LeaseReleaseEvent rel -> {
+                    addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(rel));
+                    if (rel.callSite() != null && !rel.callSite().isBlank()) {
+                        callSiteByLease.putIfAbsent(rel.leaseId(), rel.callSite());
+                    }
+                }
+                case ExternalIoEvent io -> externalIoEvents.add(io);
                 case LockPollSampleEvent p -> pollEvents.add(p);
                 case LockWaitObservedEvent w -> lockEvents.add(w);
             }
@@ -164,7 +173,9 @@ public final class CaptureAnalyzer {
         Map<Long, List<TxBoundaryEvent>> txBoundaries = acc.txBoundaries;
         List<LeaseAcquireEvent> acquireEvents = acc.acquireEvents;
         Map<Long, List<JdbcOperationRecord>> opsByLease = acc.opsByLease;
-        List<JdbcOperationRecord> allOps = acc.allOps;
+        List<JdbcOperationRecord> allOps = new ArrayList<>(acc.allOps);
+        List<ExternalIoEvent> externalIoEvents = acc.externalIoEvents;
+        Map<Long, String> callSiteByLease = acc.callSiteByLease;
         List<LockPollSampleEvent> pollEvents = acc.pollEvents;
         List<LockWaitObservedEvent> lockEvents = acc.lockEvents;
 
@@ -311,6 +322,28 @@ public final class CaptureAnalyzer {
                 leaseStatus = hadFailedRelease ? "CLOSE_FAILED" : "OPEN_AT_CAPTURE_END";
             }
 
+            // Correlate observed external I/O (e.g., outbound HTTP calls) that ran inside this lease window.
+            for (ExternalIoEvent io : externalIoEvents) {
+                boolean sameContext = (a.requestId() != null && a.requestId().equals(io.requestId()))
+                        || (a.requestId() == null && io.requestId() == null && a.jvmThreadId() == io.jvmThreadId());
+                if (sameContext && io.endOffsetNanos() > leaseStart && io.startOffsetNanos() < leaseEnd) {
+                    String target = formatExternalIoTarget(io);
+                    JdbcOperationRecord ioOp = new JdbcOperationRecord(
+                            io.eventId(), leaseId, io.requestId(), io.transactionId(),
+                            null, target, io.ioType(),
+                            "EXTERNAL_IO",
+                            (io.ioType() == null ? "HTTP" : io.ioType()) + " " + io.httpMethod(),
+                            null, io.outcome(),
+                            io.error() == null ? null : io.error().exceptionClass(),
+                            null, null,
+                            io.startOffsetNanos(), io.endOffsetNanos(), io.durationNanos());
+                    ops.add(ioOp);
+                    allOps.add(ioOp);
+                }
+            }
+            ops.sort(Comparator.comparingLong(JdbcOperationRecord::startOffsetNanos)
+                    .thenComparingLong(JdbcOperationRecord::eventId));
+
             TemporalAttributionEngine.AttributionResult attribution =
                     TemporalAttributionEngine.attribute(leaseId, leaseStart, leaseEnd, ops,
                             complete && "CLOSED".equals(leaseStatus));
@@ -331,7 +364,7 @@ public final class CaptureAnalyzer {
                     a.mysqlSessionStatus() == null ? "UNAVAILABLE" : a.mysqlSessionStatus(),
                     a.requestId(), a.transactionId(), routeTemplate,
                     leaseStatus, attribution.hasOverlappingEvents(), osivExtended, false,
-                    leaseStart, leaseEnd, leaseEnd - leaseStart);
+                    leaseStart, leaseEnd, leaseEnd - leaseStart, callSiteByLease.get(leaseId));
             preliminaryLeases.add(lease);
             if (a.mysqlConnectionId() != null) {
                 leasesBySession.computeIfAbsent(a.mysqlConnectionId(), ignored -> new ArrayList<>()).add(lease);
@@ -360,7 +393,7 @@ public final class CaptureAnalyzer {
                     l.leaseId(), l.acquireAttemptId(), l.mysqlConnectionId(), l.mysqlSessionStatus(),
                     l.acquiredRequestId(), l.acquiredTransactionId(), l.routeTemplate(),
                     l.leaseStatus(), l.hasOverlappingEvents(), l.osivExtended(), hasLock,
-                    l.startOffsetNanos(), l.endOffsetNanos(), l.durationNanos());
+                    l.startOffsetNanos(), l.endOffsetNanos(), l.durationNanos(), l.callSite());
             leases.add(updated);
             leaseById.put(updated.leaseId(), updated);
             leaseDurationsMs.add(updated.durationNanos() / NANOS_PER_MS);
@@ -644,6 +677,13 @@ public final class CaptureAnalyzer {
 
     private static String formatRoute(HttpRequestRecord req) {
         return (req == null || req.routeTemplate() == null) ? null : req.httpMethod() + " " + req.routeTemplate();
+    }
+
+    private static String formatExternalIoTarget(ExternalIoEvent io) {
+        String host = io.targetHost() == null ? "unknown" : io.targetHost();
+        String path = io.targetPath() == null ? "/" : io.targetPath();
+        String status = io.httpStatus() == null ? "" : " [" + io.httpStatus() + "]";
+        return host + path + status;
     }
 
     private record SqlHotspotComputation(List<SqlHotspotRecord> hotspots, long nPlusOneSuspectedLeases) {}

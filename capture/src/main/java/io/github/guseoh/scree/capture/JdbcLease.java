@@ -21,27 +21,36 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * (zero java.lang.reflect.Proxy, zero Object[] boxing on high-frequency PreparedStatement setters).
  */
 final class JdbcLease {
+    static final long SLOW_LEASE_CALL_SITE_THRESHOLD_NANOS = 50_000_000L; // 50ms -> 0ns overhead on fast leases
+
     private final Connection delegate;
     private final CaptureSession capture;
     private final String poolName;
     private final long id;
+    private final long leaseStartNanos;
     private final Long acquiredRequestId;
     private final Long acquiredTransactionId;
     private final AtomicBoolean returned = new AtomicBoolean();
 
     private JdbcLease(Connection delegate, CaptureSession capture, String poolName, long id,
-                      CaptureSession.Observation acquired) {
+                      CaptureSession.Observation acquired, long leaseStartNanos) {
         this.delegate = delegate;
         this.capture = capture;
         this.poolName = poolName;
         this.id = id;
+        this.leaseStartNanos = leaseStartNanos;
         this.acquiredRequestId = acquired.requestId();
         this.acquiredTransactionId = acquired.transactionId();
     }
 
     static Connection wrap(Connection delegate, CaptureSession capture, String poolName, long id,
                            CaptureSession.Observation acquired) {
-        JdbcLease lease = new JdbcLease(delegate, capture, poolName, id, acquired);
+        return wrap(delegate, capture, poolName, id, acquired, capture.now());
+    }
+
+    static Connection wrap(Connection delegate, CaptureSession capture, String poolName, long id,
+                           CaptureSession.Observation acquired, long leaseStartNanos) {
+        JdbcLease lease = new JdbcLease(delegate, capture, poolName, id, acquired, leaseStartNanos);
         return new LeasedConnection(delegate, lease);
     }
 
@@ -162,11 +171,16 @@ final class JdbcLease {
                         paramCount == 0 ? "TRANSACTION" : "SAVEPOINT",
                         acquiredRequestId, acquiredTransactionId, outcome, error
                 );
-                case "LEASE_RELEASE" -> new LeaseReleaseEvent(
-                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
-                        call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
-                        acquiredRequestId, acquiredTransactionId, outcome, error
-                );
+                case "LEASE_RELEASE" -> {
+                    String callSite = (end - leaseStartNanos) >= SLOW_LEASE_CALL_SITE_THRESHOLD_NANOS
+                            ? CallSiteResolver.resolveApplicationCallSite()
+                            : null;
+                    yield new LeaseReleaseEvent(
+                            ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
+                            call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
+                            acquiredRequestId, acquiredTransactionId, outcome, error, callSite
+                    );
+                }
                 default -> new JdbcOtherEvent(
                         ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
                         call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,

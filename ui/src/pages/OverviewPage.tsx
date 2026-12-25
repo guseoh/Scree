@@ -24,8 +24,20 @@ export function OverviewPage() {
 
   const residualEntry = o.attributionBreakdown.find((b) => b.category === 'NON_JDBC_RESIDUAL');
   const residualRatio = residualEntry?.ratio ?? 0;
+  const extIoEntry = o.attributionBreakdown.find((b) => b.category === 'EXTERNAL_IO_OBSERVED');
+  const extIoRatio = extIoEntry?.ratio ?? 0;
 
   const anomalies: Array<{ tone: 'error' | 'warn'; label: string; path: string }> = [];
+  if (extIoRatio >= 0.1) {
+    anomalies.push({
+      tone: 'warn',
+      label:
+        locale === 'ko'
+          ? `외부 HTTP I/O ${formatPercent(extIoRatio)}`
+          : `External HTTP I/O ${formatPercent(extIoRatio)}`,
+      path: `/captures/${cap}/timeline`,
+    });
+  }
   if (o.kpis.lockWaitObservations > 0) {
     anomalies.push({
       tone: 'error',

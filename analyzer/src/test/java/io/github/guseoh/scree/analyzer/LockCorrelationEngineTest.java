@@ -61,6 +61,45 @@ class LockCorrelationEngineTest {
         assertEquals(202 * MS, view.polling().pollGaps().getFirst().toNanos());
         assertEquals(3, view.nodes().size()); // lease:1, ambiguous:20, session:99
         assertEquals(2, view.edges().size());
+        assertEquals(List.of("ambiguous:20", "session:99"), view.rootBlockerNodeIds());
+        assertTrue(view.deadlockCycles().isEmpty());
+    }
+
+    @Test
+    void identifiesRootBlockersInChainAndDetectsDeadlockCycles() {
+        // Chain: lease:3 -> lease:2 -> lease:1 (only lease:1 is root blocker)
+        ConnectionLeaseRecord l1 = lease(1, 101, 0, 500 * MS, "POST /a");
+        ConnectionLeaseRecord l2 = lease(2, 102, 0, 500 * MS, "POST /b");
+        ConnectionLeaseRecord l3 = lease(3, 103, 0, 500 * MS, "POST /c");
+        Map<Long, List<ConnectionLeaseRecord>> chainSessions = Map.of(
+                101L, List.of(l1), 102L, List.of(l2), 103L, List.of(l3));
+        List<LockPollSampleEvent> polls = List.of(
+                new LockPollSampleEvent(2, "c1", 1, "LOCK_POLL_SAMPLE", 50 * MS, 52 * MS, 2 * MS, 1, 2, "SUCCESS", null));
+        List<LockWaitObservedEvent> chainWaits = List.of(
+                new LockWaitObservedEvent(2, "c1", 2, "LOCK_WAIT_OBSERVED", 50 * MS, 52 * MS, 2 * MS,
+                        1, 102L, 101L, 1L, 2L, "t2", "t1", "s", "inv", "PRIMARY", "RECORD", "X", "WAITING"),
+                new LockWaitObservedEvent(2, "c1", 3, "LOCK_WAIT_OBSERVED", 50 * MS, 52 * MS, 2 * MS,
+                        1, 103L, 102L, 3L, 1L, "t3", "t2", "s", "inv", "PRIMARY", "RECORD", "X", "WAITING")
+        );
+        var chainRes = LockCorrelationEngine.correlate(polls, chainWaits, chainSessions, 50);
+        LockContentionView chainView = LockCorrelationEngine.buildView(
+                50, chainRes.pollSamples(), chainRes.lockEdges(), Map.of());
+        assertEquals(List.of("lease:1"), chainView.rootBlockerNodeIds());
+        assertTrue(chainView.deadlockCycles().isEmpty());
+
+        // Deadlock cycle: lease:1 <-> lease:2
+        List<LockWaitObservedEvent> deadlockWaits = List.of(
+                new LockWaitObservedEvent(2, "c1", 4, "LOCK_WAIT_OBSERVED", 50 * MS, 52 * MS, 2 * MS,
+                        1, 101L, 102L, 1L, 2L, "t1", "t2", "s", "inv", "PRIMARY", "RECORD", "X", "WAITING"),
+                new LockWaitObservedEvent(2, "c1", 5, "LOCK_WAIT_OBSERVED", 50 * MS, 52 * MS, 2 * MS,
+                        1, 102L, 101L, 2L, 1L, "t2", "t1", "s", "inv", "PRIMARY", "RECORD", "X", "WAITING")
+        );
+        var dlRes = LockCorrelationEngine.correlate(polls, deadlockWaits, chainSessions, 50);
+        LockContentionView dlView = LockCorrelationEngine.buildView(
+                50, dlRes.pollSamples(), dlRes.lockEdges(), Map.of());
+        assertTrue(dlView.rootBlockerNodeIds().isEmpty());
+        assertEquals(1, dlView.deadlockCycles().size());
+        assertEquals(List.of("lease:1", "lease:2"), dlView.deadlockCycles().getFirst());
     }
 
     private static ConnectionLeaseRecord lease(long id, long connId, long start, long end, String route) {

@@ -11,6 +11,7 @@ public sealed interface ScreeEvent permits
         JdbcRollbackEvent,
         JdbcOtherEvent,
         LeaseReleaseEvent,
+        ExternalIoEvent,
         LockPollSampleEvent,
         LockWaitObservedEvent,
         CaptureEndEvent {

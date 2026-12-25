@@ -2,6 +2,7 @@ package io.github.guseoh.scree.analyzer;
 
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -154,6 +155,20 @@ public final class JsonlEventParser {
                     textOrDefault(n, "jdbcMethod", "close"),
                     longOrNull(n, "acquiredRequestId"),
                     longOrNull(n, "acquiredTransactionId"),
+                    textOrDefault(n, "outcome", "UNKNOWN"),
+                    readError(n.get("error")),
+                    textOrNull(n, "callSite")
+            );
+            case "EXTERNAL_IO" -> new ExternalIoEvent(
+                    schemaVersion, captureId, eventId, type, start, end, duration,
+                    n.path("jvmThreadId").asLong(0L),
+                    longOrNull(n, "requestId"),
+                    longOrNull(n, "transactionId"),
+                    textOrDefault(n, "ioType", "HTTP"),
+                    textOrDefault(n, "httpMethod", "OTHER"),
+                    textOrNull(n, "targetHost"),
+                    textOrNull(n, "targetPath"),
+                    intOrNull(n, "httpStatus"),
                     textOrDefault(n, "outcome", "UNKNOWN"),
                     readError(n.get("error"))
             );

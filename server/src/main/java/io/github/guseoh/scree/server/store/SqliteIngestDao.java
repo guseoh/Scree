@@ -338,8 +338,8 @@ final class SqliteIngestDao {
                   capture_id, lease_id, acquire_attempt_id, mysql_connection_id, mysql_session_status,
                   acquired_request_id, acquired_transaction_id, route_template, lease_status,
                   has_overlapping_events, osiv_extended, has_lock_wait,
-                  start_offset_nanos, end_offset_nanos, duration_nanos
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  start_offset_nanos, end_offset_nanos, duration_nanos, call_site
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, a.leases(), (ps, l) -> {
             ps.setString(1, captureId);
             ps.setLong(2, l.leaseId());
@@ -356,6 +356,7 @@ final class SqliteIngestDao {
             ps.setLong(13, l.startOffsetNanos());
             ps.setLong(14, l.endOffsetNanos());
             ps.setLong(15, l.durationNanos());
+            setNullableString(ps, 16, l.callSite());
         });
 
         insertChunked(conn, """

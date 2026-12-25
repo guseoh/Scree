@@ -3,6 +3,7 @@ package io.github.guseoh.scree.starter;
 import io.github.guseoh.scree.capture.CaptureConfig;
 import io.github.guseoh.scree.capture.CaptureControlFilter;
 import io.github.guseoh.scree.capture.CaptureController;
+import io.github.guseoh.scree.capture.CaptureHttpClientInterceptor;
 import io.github.guseoh.scree.capture.CaptureRequestFilter;
 import io.github.guseoh.scree.capture.CaptureSession;
 import io.github.guseoh.scree.capture.MySqlLockPoller;
@@ -26,6 +27,9 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestTemplate;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import javax.sql.DataSource;
@@ -87,6 +91,32 @@ public class ScreeAutoConfiguration {
                     sessionHolder.bind(controller::current);
                 } else if (bean instanceof CaptureSession session) {
                     sessionHolder.bindIfAbsent(() -> session);
+                }
+                return bean;
+            }
+        };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public CaptureHttpClientInterceptor screeHttpClientInterceptor(ScreeSessionHolder sessionHolder) {
+        return new CaptureHttpClientInterceptor(sessionHolder);
+    }
+
+    @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+    public static BeanPostProcessor screeHttpClientBeanPostProcessor(ScreeSessionHolder sessionHolder) {
+        CaptureHttpClientInterceptor interceptor = new CaptureHttpClientInterceptor(sessionHolder);
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                if (bean instanceof RestTemplate restTemplate) {
+                    List<ClientHttpRequestInterceptor> list = restTemplate.getInterceptors();
+                    if (list.stream().noneMatch(CaptureHttpClientInterceptor.class::isInstance)) {
+                        list.add(interceptor);
+                    }
+                } else if (bean instanceof RestClient.Builder builder) {
+                    builder.requestInterceptor(interceptor);
                 }
                 return bean;
             }

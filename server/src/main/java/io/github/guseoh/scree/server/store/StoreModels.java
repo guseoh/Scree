@@ -102,6 +102,7 @@ public final class StoreModels {
             long startOffsetNanos,
             long endOffsetNanos,
             long durationNanos,
+            String callSite,
             List<LeaseTimeSliceRecord> slices,
             List<JdbcOperationRecord> operations,
             List<LockWaitEdgeRecord> lockWaitEdges

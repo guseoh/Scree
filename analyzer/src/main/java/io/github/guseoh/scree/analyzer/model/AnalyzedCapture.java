@@ -99,8 +99,30 @@ public record AnalyzedCapture(
             boolean hasLockWait,
             long startOffsetNanos,
             long endOffsetNanos,
-            long durationNanos
-    ) {}
+            long durationNanos,
+            String callSite
+    ) {
+        public ConnectionLeaseRecord(
+                long leaseId,
+                long acquireAttemptId,
+                Long mysqlConnectionId,
+                String mysqlSessionStatus,
+                Long acquiredRequestId,
+                Long acquiredTransactionId,
+                String routeTemplate,
+                String leaseStatus,
+                boolean hasOverlappingEvents,
+                boolean osivExtended,
+                boolean hasLockWait,
+                long startOffsetNanos,
+                long endOffsetNanos,
+                long durationNanos) {
+            this(leaseId, acquireAttemptId, mysqlConnectionId, mysqlSessionStatus,
+                    acquiredRequestId, acquiredTransactionId, routeTemplate, leaseStatus,
+                    hasOverlappingEvents, osivExtended, hasLockWait,
+                    startOffsetNanos, endOffsetNanos, durationNanos, null);
+        }
+    }
 
     public record JdbcOperationRecord(
             long eventId,

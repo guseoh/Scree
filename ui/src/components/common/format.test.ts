@@ -31,6 +31,7 @@ describe('format helpers', () => {
     expect(categoryColor('JDBC_EXECUTE')).toBe('var(--cat-jdbc-exec)');
     expect(categoryColor('JDBC_COMMIT_ROLLBACK')).toBe('var(--cat-jdbc-tx)');
     expect(categoryColor('JDBC_OTHER')).toBe('var(--cat-jdbc-other)');
+    expect(categoryColor('EXTERNAL_IO_OBSERVED')).toBe('var(--cat-ext-io)');
     expect(categoryColor('NON_JDBC_RESIDUAL')).toBe('var(--cat-residual)');
     expect(categoryColor('UNKNOWN')).toBe('var(--cat-unknown)');
   });
