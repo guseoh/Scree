@@ -8,7 +8,7 @@
 | **Phase 1 · Capture 코어 & 실시간 제어** | 기존 [Slice 1](slices/01-lease-capture.md) 기반 위에 `scree-core` + Lock-Free Hot Path + SQL Fingerprint + Start/Stop + 배치 flush 고도화 | VERIFIED | PASSED · 로컬 빌드·단위 15건 및 원격 CI(MySQL 8.4.9 통합 5건 포함) | [phase-01-jdbc-capture-and-lockfree.md](../guides/phase-01-jdbc-capture-and-lockfree.md) |
 | **Phase 2 · Ingest · SQLite WAL · Analyzer** | `JsonlTailIngester`, SQLite WAL 스키마/인덱스, 배타적 시간 분해, SQL/N+1, Compare | VERIFIED | PASSED · 로컬 빌드·단위/E2E 26건 및 원격 CI(MySQL 8.4.9 통합 포함) | [phase-02-storage-and-attribution.md](../guides/phase-02-storage-and-attribution.md) |
 | **Phase 3 · MySQL 락 폴링 & 상관관계** | Performance Schema 폴러, Blocker/Waiter ↔ Lease 매핑 | VERIFIED | PASSED · 로컬 빌드·단위 28건 및 원격 CI(MySQL 8.4.9 통합 8건 포함) | [phase-03-mysql-lock-correlation.md](../guides/phase-03-mysql-lock-correlation.md) |
-| **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | VERIFIED | PASSED · 로컬 Java 31건 + UI Vitest 5건/빌드 통과 (원격 CI 기록 예정) | [phase-04-realtime-streaming-and-ui.md](../guides/phase-04-realtime-streaming-and-ui.md) |
+| **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | VERIFIED | PASSED · 로컬 Java 31건 + UI Vitest 5건/빌드 + 원격 CI(MySQL 8.4.9 통합 포함) | [phase-04-realtime-streaming-and-ui.md](../guides/phase-04-realtime-streaming-and-ui.md) |
 | **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | TODO | NOT_RUN | `phase-05-spring-starter-and-osiv.md` |
 | **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | TODO | NOT_RUN | `phase-06-experiments-and-benchmark.md` |
 
@@ -42,6 +42,7 @@
 | Phase 3 로컬 빌드·단위 테스트 | PASSED | `.\gradlew.bat --no-daemon build :testbed:compileIntegrationTestJava` 성공 (총 28건 통과: `:core:test` 5, `:capture:test` 11, `:analyzer:test` 8, `:server:test` 4). [검증 결과](../../results/phase-03.md) |
 | Phase 3 원격 CI (MySQL 8.4.9 락 경합 8건 포함) | PASSED | [CI 51693464335](https://github.com/guseoh/Scree/actions/runs/51693464335) — `ubuntu-latest`(1m32s) · `windows-latest`(1m13s) 통과. |
 | Phase 4 로컬 풀스택 빌드·테스트 | PASSED | `:server:test` 7건(REST 15종 + WS `SNAPSHOT`/`LIVE_TICK`/`ALERT`/`RESYNC`/`CAPTURE_COMPLETED` + 백프레셔 포함, 총 Java 31건) 및 `ui/` `tsc --noEmit` · Vitest 5건 · Vite 빌드 통과. [검증 결과](../../results/phase-04.md) |
+| Phase 4 원격 CI (UI + MySQL 8.4.9 통합 포함) | PASSED | [CI 51721860877](https://github.com/guseoh/Scree/actions/runs/51721860877) — `ubuntu-latest`(1m33s) · `windows-latest`(1m46s) 통과. |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 

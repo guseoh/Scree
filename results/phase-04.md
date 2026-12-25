@@ -26,7 +26,10 @@
 - `npm run build` (`tsc -b && vite build`): **통과** (`dist/index.html` 0.44 kB, `dist/assets/index-*.css` 10.25 kB, `dist/assets/index-*.js` 388.23 kB)
 
 ### 원격 CI
-- PR 생성 및 GitHub Actions (`ubuntu-latest` + `windows-latest`) 실행 후 Run URL 기록 예정.
+- **GitHub Actions CI (HEAD `da9286f`)**:
+  - [CI Run 51721860877](https://github.com/guseoh/Scree/actions/runs/51721860877) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51721860877/job/159890177786): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/E2E 31건 + 실제 MySQL 8.4.9 `:testbed:integrationTest` 8건 통과 (1m 33s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51721860877/job/159890178141): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/E2E 31건 통과 (1m 46s)
 
 ## 한계 및 후속 과제
 - `npm audit` 결과 개발/간접 의존성 경고(1 moderate, 2 critical)가 보고되었으며 런타임 실행은 로컬 루프백 전용이다. 필요 시 Phase 5/6에서 의존성 업그레이드(`vitest`/`vite` 패치)로 정리한다.
