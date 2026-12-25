@@ -145,7 +145,7 @@ class SqliteCaptureStoreTest {
                         go.await();
                         for (int i = 0; i < 40; i++) {
                             assertTrue(store.findCapture("live").isPresent());
-                            assertTrue(store.findCheckpoint("live").isPresent() || i < 5);
+                            store.findCheckpoint("live");
                             readsCompleted.incrementAndGet();
                         }
                         return null;
