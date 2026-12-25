@@ -1,0 +1,136 @@
+import type {
+  CaptureOverview,
+  CaptureSummary,
+  CompareReport,
+  LeaseDetailResponse,
+  LocksResponse,
+  SqlHotspotsResponse,
+  TargetStatusResponse,
+  TimelineResponse,
+} from '../types/scree';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errorCode: string;
+
+  constructor(status: number, errorCode: string, message: string) {
+    super(message);
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    let errorCode = 'HTTP_' + resp.status;
+    let message = text || resp.statusText;
+    try {
+      const parsed = JSON.parse(text) as { errorCode?: string; message?: string };
+      if (parsed.errorCode) errorCode = parsed.errorCode;
+      if (parsed.message) message = parsed.message;
+    } catch {
+      // keep raw message
+    }
+    throw new ApiError(resp.status, errorCode, message);
+  }
+  return text ? (JSON.parse(text) as T) : ({} as T);
+}
+
+export interface StartCapturePayload {
+  label: string;
+  tags: string[];
+  durationSeconds?: number | null;
+  sqlFingerprintMode: 'NORMALIZED' | 'HASH_ONLY' | 'OFF';
+  lockPolling: { enabled: boolean; intervalMs: number };
+}
+
+export const api = {
+  getTargetStatus: () => requestJson<TargetStatusResponse>('/api/target/status'),
+  updateTargetConfig: (controlBaseUrl: string) =>
+    requestJson<TargetStatusResponse>('/api/target/config', {
+      method: 'PUT',
+      body: JSON.stringify({ controlBaseUrl }),
+    }),
+  startCapture: (payload: StartCapturePayload) =>
+    requestJson<{ captureId: string; state: string; eventsPath: string }>('/api/captures/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  stopCapture: () =>
+    requestJson<{
+      captureId: string;
+      state: string;
+      completeness: string;
+      ingested?: boolean;
+    }>('/api/captures/stop', { method: 'POST' }),
+
+  listCaptures: async (label?: string, tag?: string) => {
+    const params = new URLSearchParams();
+    if (label) params.set('label', label);
+    if (tag) params.set('tag', tag);
+    const qs = params.toString();
+    const res = await requestJson<{ captures: CaptureSummary[] }>(`/api/captures${qs ? `?${qs}` : ''}`);
+    return res.captures;
+  },
+  patchCapture: (captureId: string, body: { label?: string; tags?: string[] }) =>
+    requestJson<CaptureSummary>(`/api/captures/${encodeURIComponent(captureId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteCapture: (captureId: string) =>
+    requestJson<{ deleted: boolean; captureId: string }>(`/api/captures/${encodeURIComponent(captureId)}`, {
+      method: 'DELETE',
+    }),
+  reindexCapture: (captureId: string) =>
+    requestJson<{ captureId: string; status: string; completeness: string; totalLeases: number }>(
+      `/api/captures/${encodeURIComponent(captureId)}/reindex`,
+      { method: 'POST' },
+    ),
+
+  getOverview: (captureId: string) =>
+    requestJson<CaptureOverview>(`/api/captures/${encodeURIComponent(captureId)}/overview`),
+
+  getTimeline: (
+    captureId: string,
+    opts?: { fromNanos?: number; toNanos?: number; route?: string; onlyContended?: boolean; limit?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.fromNanos !== undefined) params.set('fromNanos', String(Math.floor(opts.fromNanos)));
+    if (opts?.toNanos !== undefined) params.set('toNanos', String(Math.ceil(opts.toNanos)));
+    if (opts?.route) params.set('route', opts.route);
+    if (opts?.onlyContended) params.set('onlyContended', 'true');
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return requestJson<TimelineResponse>(
+      `/api/captures/${encodeURIComponent(captureId)}/timeline${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getLeaseDetail: (captureId: string, leaseId: number) =>
+    requestJson<LeaseDetailResponse>(
+      `/api/captures/${encodeURIComponent(captureId)}/leases/${leaseId}`,
+    ),
+
+  getLocks: (captureId: string) =>
+    requestJson<LocksResponse>(`/api/captures/${encodeURIComponent(captureId)}/locks`),
+
+  getSqlHotspots: (captureId: string, sortBy = 'totalTime', nPlusOneThreshold = 5) =>
+    requestJson<SqlHotspotsResponse>(
+      `/api/captures/${encodeURIComponent(captureId)}/sql-hotspots?sortBy=${encodeURIComponent(sortBy)}&nPlusOneThreshold=${nPlusOneThreshold}`,
+    ),
+
+  compare: (baseId: string, targetId: string) =>
+    requestJson<CompareReport>(
+      `/api/compare?base=${encodeURIComponent(baseId)}&target=${encodeURIComponent(targetId)}`,
+    ),
+
+  perfettoUrl: (captureId: string) => `/api/captures/${encodeURIComponent(captureId)}/export/perfetto`,
+};

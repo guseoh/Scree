@@ -43,6 +43,7 @@ import io.github.guseoh.scree.server.store.StoreModels.TimelineLaneView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineLeaseView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineSliceView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineView;
+import io.github.guseoh.scree.server.store.StoreModels.TransactionSummary;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -1180,6 +1181,17 @@ public final class SqliteCaptureStore implements CaptureStore {
                 }
             }
 
+            Map<Long, Long> txEndByTxId = new HashMap<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT transaction_id, end_offset_nanos FROM transactions WHERE capture_id = ?")) {
+                ps.setString(1, captureId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        txEndByTxId.put(rs.getLong(1), rs.getLong(2));
+                    }
+                }
+            }
+
             StringBuilder sql = new StringBuilder("""
                     SELECT lease_id, acquire_attempt_id, mysql_connection_id, route_template,
                            acquired_request_id, acquired_transaction_id, lease_status,
@@ -1266,9 +1278,10 @@ public final class SqliteCaptureStore implements CaptureStore {
 
             for (RawLease r : fetched) {
                 long acqStart = acquireStartByLease.getOrDefault(r.leaseId(), r.start());
+                Long txEnd = r.txId() == null ? null : txEndByTxId.get(r.txId());
                 TimelineLeaseView view = new TimelineLeaseView(
                         r.leaseId(), r.acquireAttemptId(), acqStart, r.start(), r.end(),
-                        r.route(), r.reqId(), r.txId(), r.status(), r.osiv(), r.lock(),
+                        r.route(), r.reqId(), r.txId(), txEnd, r.status(), r.osiv(), r.lock(),
                         List.copyOf(slicesByLease.getOrDefault(r.leaseId(), List.of())));
                 rawByConn.computeIfAbsent(r.connId(), ignored -> new ArrayList<>()).add(view);
             }
@@ -1431,9 +1444,27 @@ public final class SqliteCaptureStore implements CaptureStore {
                             }
                         }
                     }
+                    TransactionSummary txSummary = null;
+                    if (acqTxId != null) {
+                        try (PreparedStatement tps = conn.prepareStatement("""
+                                SELECT transaction_id, manager_type, outcome, ambiguous,
+                                       start_offset_nanos, end_offset_nanos, duration_nanos
+                                FROM transactions WHERE capture_id = ? AND transaction_id = ?
+                                """)) {
+                            tps.setString(1, captureId);
+                            tps.setLong(2, acqTxId);
+                            try (ResultSet trs = tps.executeQuery()) {
+                                if (trs.next()) {
+                                    txSummary = new TransactionSummary(
+                                            trs.getLong(1), trs.getString(2), trs.getString(3),
+                                            trs.getInt(4) != 0, trs.getLong(5), trs.getLong(6), trs.getLong(7));
+                                }
+                            }
+                        }
+                    }
                     return Optional.of(new LeaseDetailView(
                             rs.getLong(1), rs.getLong(2), connId, rs.getString(4),
-                            acqReqId, acqTxId, rs.getString(7), rs.getString(8),
+                            acqReqId, acqTxId, txSummary, rs.getString(7), rs.getString(8),
                             rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
                             rs.getLong(15), rs.getLong(12), rs.getLong(13), rs.getLong(14),
                             slices, ops, edges));
