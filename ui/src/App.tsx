@@ -3,10 +3,12 @@ import { QueryClient, QueryClientProvider, useMutation, useQueryClient } from '@
 import { BrowserRouter, Navigate, Route, Routes, useMatch, useNavigate } from 'react-router-dom';
 import { api } from './api/client';
 import { useCaptures, useTargetStatus } from './api/queries';
+import { ErrorBanner, NoCaptureEmptyState } from './components/common/CommonBadges';
+import { ToastProvider, useToast } from './components/common/ToastContext';
 import { GlobalTopBar } from './components/layout/GlobalTopBar';
 import { InspectorDrawer } from './components/layout/InspectorDrawer';
 import { SidebarNav } from './components/layout/SidebarNav';
-import { ErrorBanner } from './components/common/CommonBadges';
+import { I18nProvider, useI18n } from './i18n';
 import { CaptureControlPage } from './pages/CaptureControlPage';
 import { ComparePage } from './pages/ComparePage';
 import { LocksPage } from './pages/LocksPage';
@@ -25,6 +27,8 @@ const queryClient = new QueryClient({
 });
 
 function AppShell() {
+  const { t } = useI18n();
+  const { notify } = useToast();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const matchCap = useMatch('/captures/:id/:section');
@@ -40,7 +44,8 @@ function AppShell() {
 
   const routeCaptureId = matchCap?.params.id;
   const routeSection = matchCap?.params.section;
-  const activeCaptureId = routeCaptureId ?? selectedCaptureId ?? capturesQuery.data?.[0]?.captureId;
+  const captures = capturesQuery.data ?? [];
+  const activeCaptureId = routeCaptureId ?? selectedCaptureId ?? captures[0]?.captureId;
   const inspectorLeaseId =
     inspectorTarget && inspectorTarget.captureId === activeCaptureId ? inspectorTarget.leaseId : null;
 
@@ -95,6 +100,32 @@ function AppShell() {
             liveStream.status !== 'FAILED')),
     );
 
+  const seedDemoMutation = useMutation({
+    mutationFn: api.seedDemo,
+    onSuccess: (seeded, _vars, _ctx) => {
+      void qc.invalidateQueries({ queryKey: ['captures'] });
+      notify(t.toastDemoLoaded, 'ok');
+      const primary = seeded[0]?.captureId;
+      if (primary) {
+        setSelectedCaptureId(primary);
+      }
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    },
+  });
+
+  const handleSeedDemo = (targetSection?: 'overview' | 'timeline' | 'locks' | 'sql') => {
+    seedDemoMutation.mutate(undefined, {
+      onSuccess: (seeded) => {
+        const primary = seeded[0]?.captureId;
+        if (primary && targetSection) {
+          navigate(`/captures/${encodeURIComponent(primary)}/${targetSection}`);
+        }
+      },
+    });
+  };
+
   const quickStart = useMutation({
     mutationFn: () =>
       api.startCapture({
@@ -106,6 +137,7 @@ function AppShell() {
       }),
     onSuccess: (res) => {
       setSelectedCaptureId(res.captureId);
+      notify(t.toastCaptureStarted(res.captureId), 'ok');
       void qc.invalidateQueries({ queryKey: ['target-status'] });
       void qc.invalidateQueries({ queryKey: ['captures'] });
       navigate(`/captures/${encodeURIComponent(res.captureId)}/timeline`);
@@ -115,6 +147,7 @@ function AppShell() {
   const quickStop = useMutation({
     mutationFn: api.stopCapture,
     onSuccess: () => {
+      notify(t.toastCaptureStopped, 'ok');
       void qc.invalidateQueries({ queryKey: ['target-status'] });
       void qc.invalidateQueries({ queryKey: ['captures'] });
       if (activeCaptureId) {
@@ -148,9 +181,10 @@ function AppShell() {
   return (
     <div className="app-shell">
       <GlobalTopBar
-        captures={capturesQuery.data ?? []}
+        captures={captures}
         activeCaptureId={activeCaptureId}
         onSelectCapture={handleSelectCapture}
+        onGoHome={() => navigate('/captures')}
         targetStatus={targetStatus}
         isCapturing={isCapturing}
         isLiveCaptureActive={Boolean(activeCaptureId && isLiveForCapture(activeCaptureId))}
@@ -158,11 +192,11 @@ function AppShell() {
         onQuickStop={() => quickStop.mutate()}
         busy={quickStart.isPending || quickStop.isPending}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
       />
 
       <div className="app-body">
-        <SidebarNav activeCaptureId={activeCaptureId} />
+        <SidebarNav activeCaptureId={activeCaptureId} captureCount={captures.length} />
 
         <main className="workspace">
           {quickError && <ErrorBanner error={quickError} />}
@@ -175,8 +209,70 @@ function AppShell() {
                   activeCaptureId={activeCaptureId}
                   onSelectCapture={setSelectedCaptureId}
                   onOpenLease={(leaseId, captureId) => openLease(leaseId, captureId)}
+                  onSeedDemo={() => handleSeedDemo()}
+                  seedingDemo={seedDemoMutation.isPending}
                   liveStream={liveStream}
                 />
+              }
+            />
+            <Route
+              path="/overview"
+              element={
+                activeCaptureId ? (
+                  <Navigate to={`/captures/${encodeURIComponent(activeCaptureId)}/overview`} replace />
+                ) : (
+                  <NoCaptureEmptyState
+                    sectionTitle={t.navOverview}
+                    seedingDemo={seedDemoMutation.isPending}
+                    onSeedDemo={() => handleSeedDemo('overview')}
+                    onGoCaptures={() => navigate('/captures')}
+                  />
+                )
+              }
+            />
+            <Route
+              path="/timeline"
+              element={
+                activeCaptureId ? (
+                  <Navigate to={`/captures/${encodeURIComponent(activeCaptureId)}/timeline`} replace />
+                ) : (
+                  <NoCaptureEmptyState
+                    sectionTitle={t.navTimeline}
+                    seedingDemo={seedDemoMutation.isPending}
+                    onSeedDemo={() => handleSeedDemo('timeline')}
+                    onGoCaptures={() => navigate('/captures')}
+                  />
+                )
+              }
+            />
+            <Route
+              path="/locks"
+              element={
+                activeCaptureId ? (
+                  <Navigate to={`/captures/${encodeURIComponent(activeCaptureId)}/locks`} replace />
+                ) : (
+                  <NoCaptureEmptyState
+                    sectionTitle={t.navLocks}
+                    seedingDemo={seedDemoMutation.isPending}
+                    onSeedDemo={() => handleSeedDemo('locks')}
+                    onGoCaptures={() => navigate('/captures')}
+                  />
+                )
+              }
+            />
+            <Route
+              path="/sql"
+              element={
+                activeCaptureId ? (
+                  <Navigate to={`/captures/${encodeURIComponent(activeCaptureId)}/sql`} replace />
+                ) : (
+                  <NoCaptureEmptyState
+                    sectionTitle={t.navSql}
+                    seedingDemo={seedDemoMutation.isPending}
+                    onSeedDemo={() => handleSeedDemo('sql')}
+                    onGoCaptures={() => navigate('/captures')}
+                  />
+                )
               }
             />
             <Route path="/captures/:id/overview" element={<OverviewPage />} />
@@ -199,7 +295,15 @@ function AppShell() {
               path="/captures/:id/sql"
               element={<SqlPage onSelectLease={(leaseId) => openLease(leaseId)} />}
             />
-            <Route path="/compare" element={<ComparePage />} />
+            <Route
+              path="/compare"
+              element={
+                <ComparePage
+                  onSeedDemo={() => handleSeedDemo()}
+                  seedingDemo={seedDemoMutation.isPending}
+                />
+              }
+            />
             <Route path="*" element={<Navigate to="/captures" replace />} />
           </Routes>
         </main>
@@ -219,9 +323,13 @@ function AppShell() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AppShell />
-      </BrowserRouter>
+      <I18nProvider>
+        <ToastProvider>
+          <BrowserRouter>
+            <AppShell />
+          </BrowserRouter>
+        </ToastProvider>
+      </I18nProvider>
     </QueryClientProvider>
   );
 }

@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import { ArrowLeftRight, Sparkles } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useCaptures, useCompare } from '../api/queries';
 import { AttributionBar, ErrorBanner } from '../components/common/CommonBadges';
 import { formatCountDelta, formatDelta, formatMs } from '../components/common/format';
+import { useI18n } from '../i18n';
 import type { SqlDiffStatus } from '../types/scree';
 
 function KpiDeltaCard({
@@ -23,7 +25,7 @@ function KpiDeltaCard({
   return (
     <div className="kpi-card">
       <span className="kpi-label">{label}</span>
-      <span className="kpi-value" style={{ fontSize: 18, color }}>
+      <span className="kpi-value" style={{ fontSize: 19, color }}>
         {deltaText}
       </span>
       <span className="kpi-sub">
@@ -33,7 +35,14 @@ function KpiDeltaCard({
   );
 }
 
-export function ComparePage() {
+export function ComparePage({
+  onSeedDemo,
+  seedingDemo = false,
+}: {
+  onSeedDemo?: () => void;
+  seedingDemo?: boolean;
+}) {
+  const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const capturesQuery = useCaptures();
   const captures = capturesQuery.data ?? [];
@@ -57,6 +66,14 @@ export function ComparePage() {
     setSearchParams(next, { replace: true });
   };
 
+  const handleSwap = () => {
+    if (!baseId || !targetId) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('base', targetId);
+    next.set('target', baseId);
+    setSearchParams(next, { replace: true });
+  };
+
   const filteredSql =
     report?.sqlDiffs.filter((s) => sqlFilter === 'ALL' || s.status === sqlFilter) ?? [];
 
@@ -64,17 +81,20 @@ export function ComparePage() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Before-After Compare</h1>
-          <p className="page-subtitle">
-            Quantitative diff across pool contention, exclusive attribution, routes, and SQL fingerprints.
-          </p>
+          <h1 className="page-title">{t.compareTitle}</h1>
+          <p className="page-subtitle">{t.compareSubtitle}</p>
         </div>
+        {hasTwoCaptures && (
+          <button className="btn btn-sm" onClick={handleSwap} disabled={!baseId || !targetId}>
+            <ArrowLeftRight size={13} /> {t.swapBtn}
+          </button>
+        )}
       </div>
 
       <div className="card">
         <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
           <div className="field">
-            <label htmlFor="cmp-base">Base (Before)</label>
+            <label htmlFor="cmp-base">{t.baseSelectLabel}</label>
             <select
               id="cmp-base"
               className="select"
@@ -82,7 +102,7 @@ export function ComparePage() {
               onChange={(e) => updateParam('base', e.target.value)}
             >
               <option value="" disabled>
-                Select base capture...
+                {t.selectBaseOption}
               </option>
               {captures.map((c) => (
                 <option key={c.captureId} value={c.captureId}>
@@ -92,7 +112,7 @@ export function ComparePage() {
             </select>
           </div>
           <div className="field">
-            <label htmlFor="cmp-target">Target (After)</label>
+            <label htmlFor="cmp-target">{t.targetSelectLabel}</label>
             <select
               id="cmp-target"
               className="select"
@@ -100,7 +120,7 @@ export function ComparePage() {
               onChange={(e) => updateParam('target', e.target.value)}
             >
               <option value="" disabled>
-                Select target capture...
+                {t.selectTargetOption}
               </option>
               {captures.map((c) => (
                 <option key={c.captureId} value={c.captureId}>
@@ -114,67 +134,78 @@ export function ComparePage() {
 
       {compareQuery.error && <ErrorBanner error={compareQuery.error} />}
       {captures.length < 2 && !baseId ? (
-        <div className="empty-state">
-          At least two captures are required for comparison. Run another capture to compare before vs after.
+        <div className="card">
+          <div className="empty-state">
+            <h2 className="empty-state-title">{t.compareTitle}</h2>
+            <p className="empty-state-desc">{t.needTwoCaptures}</p>
+            {onSeedDemo && (
+              <div className="empty-state-actions">
+                <button className="btn btn-primary" onClick={onSeedDemo} disabled={seedingDemo}>
+                  <Sparkles size={14} />
+                  {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       ) : isSelfCompare ? (
         <div className="banner banner-warn">
-          <span>Please select two different captures for Base and Target.</span>
+          <span>{t.selfCompareWarn}</span>
         </div>
       ) : !baseId || !targetId ? (
-        <div className="empty-state">Select two captures to compare.</div>
+        <div className="empty-state">{t.selfCompareWarn}</div>
       ) : compareQuery.isLoading ? (
-        <div className="empty-state">Computing comparison diff...</div>
+        <div className="empty-state">{t.computingDiff}</div>
       ) : (
         report && (
           <>
             {(report.base.completeness !== 'COMPLETE' || report.target.completeness !== 'COMPLETE') && (
               <div className="banner banner-warn">
                 <span>
-                  <strong>Completeness Caution:</strong> Base is {report.base.completeness}, Target is{' '}
-                  {report.target.completeness}. Compare metrics cautiously when either run is incomplete.
+                  <strong>{t.completenessCaution}</strong>{' '}
+                  {t.compareCaution(report.base.completeness, report.target.completeness)}
                 </span>
               </div>
             )}
 
-            <div className="grid-kpis">
+            <div className="grid-kpis-3">
               <KpiDeltaCard
-                label="P95 Acquire Wait"
+                label={t.deltaAcqWait}
                 baseVal={formatMs(report.kpiDiff.p95AcquireWaitMs.base)}
                 targetVal={formatMs(report.kpiDiff.p95AcquireWaitMs.target)}
                 deltaText={formatDelta(report.kpiDiff.p95AcquireWaitMs.delta)}
                 delta={report.kpiDiff.p95AcquireWaitMs.delta}
               />
               <KpiDeltaCard
-                label="P95 Lease Duration"
+                label={t.deltaLeaseHold}
                 baseVal={formatMs(report.kpiDiff.p95LeaseDurationMs.base)}
                 targetVal={formatMs(report.kpiDiff.p95LeaseDurationMs.target)}
                 deltaText={formatDelta(report.kpiDiff.p95LeaseDurationMs.delta)}
                 delta={report.kpiDiff.p95LeaseDurationMs.delta}
               />
               <KpiDeltaCard
-                label="Failed Acquires"
+                label={t.deltaFailedAcq}
                 baseVal={String(report.kpiDiff.failedAcquireAttempts.base)}
                 targetVal={String(report.kpiDiff.failedAcquireAttempts.target)}
                 deltaText={formatCountDelta(report.kpiDiff.failedAcquireAttempts.delta)}
                 delta={report.kpiDiff.failedAcquireAttempts.delta}
               />
               <KpiDeltaCard
-                label="Lock Observations"
+                label={t.deltaLockObs}
                 baseVal={String(report.kpiDiff.lockWaitObservations.base)}
                 targetVal={String(report.kpiDiff.lockWaitObservations.target)}
                 deltaText={formatCountDelta(report.kpiDiff.lockWaitObservations.delta)}
                 delta={report.kpiDiff.lockWaitObservations.delta}
               />
               <KpiDeltaCard
-                label="N+1 Leases"
+                label={t.deltaNPlusOne}
                 baseVal={String(report.kpiDiff.nPlusOneSuspectedLeases.base)}
                 targetVal={String(report.kpiDiff.nPlusOneSuspectedLeases.target)}
                 deltaText={formatCountDelta(report.kpiDiff.nPlusOneSuspectedLeases.delta)}
                 delta={report.kpiDiff.nPlusOneSuspectedLeases.delta}
               />
               <KpiDeltaCard
-                label="OSIV Leases"
+                label={t.deltaOsiv}
                 baseVal={String(report.kpiDiff.osivExtendedLeases.base)}
                 targetVal={String(report.kpiDiff.osivExtendedLeases.target)}
                 deltaText={formatCountDelta(report.kpiDiff.osivExtendedLeases.delta)}
@@ -183,16 +214,18 @@ export function ComparePage() {
             </div>
 
             <div className="card">
-              <div className="card-title">Attribution Breakdown Comparison</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="card-title">{t.attrCompareTitle}</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {(['base', 'target'] as const).map((side) => (
                   <div key={side}>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
-                      {side === 'base' ? `Base: ${report.base.label}` : `Target: ${report.target.label}`}
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 5, fontWeight: 600 }}>
+                      {side === 'base'
+                        ? `${t.baseSelectLabel}: ${report.base.label}`
+                        : `${t.targetSelectLabel}: ${report.target.label}`}
                     </div>
                     <AttributionBar
-                      height={22}
-                      ariaLabel={`${side === 'base' ? 'Base' : 'Target'} attribution stacked bar`}
+                      height={24}
+                      ariaLabel={`${side} attribution stacked bar`}
                       segments={report.attributionDiff.map((a) => ({
                         category: a.category,
                         ratio: side === 'base' ? a.baseRatio : a.targetRatio,
@@ -205,19 +238,19 @@ export function ComparePage() {
             </div>
 
             <div className="card">
-              <div className="card-title">Route Diff</div>
+              <div className="card-title">{t.routeDiffTitle}</div>
               {report.routeDiffs.length === 0 ? (
                 <div className="empty-state" style={{ padding: 20 }}>
-                  No HTTP routes recorded across either capture.
+                  {t.noRouteDiff}
                 </div>
               ) : (
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>Route</th>
-                        <th>P95 Lease (Base → Target)</th>
-                        <th>Avg SQL / Lease (Base → Target)</th>
+                        <th>{t.colRoute}</th>
+                        <th>{t.colP95LeaseDiff}</th>
+                        <th>{t.colAvgSqlDiff}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -240,14 +273,14 @@ export function ComparePage() {
 
             <div className="card">
               <div className="card-title">
-                <span>SQL Fingerprint Diff ({filteredSql.length})</span>
+                <span>{t.sqlDiffTitle(filteredSql.length)}</span>
                 <select
-                  className="select"
+                  className="select select-compact"
                   aria-label="Filter SQL diffs by status"
                   value={sqlFilter}
                   onChange={(e) => setSqlFilter(e.target.value as 'ALL' | SqlDiffStatus)}
                 >
-                  <option value="ALL">All Statuses</option>
+                  <option value="ALL">{t.allStatuses}</option>
                   <option value="IMPROVED">IMPROVED</option>
                   <option value="REGRESSED">REGRESSED</option>
                   <option value="REMOVED_IN_TARGET">REMOVED_IN_TARGET</option>
@@ -257,17 +290,17 @@ export function ComparePage() {
               </div>
               {filteredSql.length === 0 ? (
                 <div className="empty-state" style={{ padding: 20 }}>
-                  No SQL fingerprint diffs match the selected status filter.
+                  {t.noSqlDiffMatch}
                 </div>
               ) : (
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>Status</th>
-                        <th>SQL Template</th>
-                        <th>Count (Base → Target)</th>
-                        <th>Total Time (Base → Target)</th>
+                        <th>{t.colStatus}</th>
+                        <th>{t.colTemplate}</th>
+                        <th>{t.colCountDiff}</th>
+                        <th>{t.colTimeDiff}</th>
                       </tr>
                     </thead>
                     <tbody>

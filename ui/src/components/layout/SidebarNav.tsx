@@ -7,56 +7,74 @@ import {
   Radio,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
+import { useI18n } from '../../i18n';
 
-export function SidebarNav({ activeCaptureId }: { activeCaptureId?: string }) {
+export function SidebarNav({
+  activeCaptureId,
+  captureCount = 0,
+}: {
+  activeCaptureId?: string;
+  captureCount?: number;
+}) {
+  const { t } = useI18n();
   const cap = activeCaptureId ? encodeURIComponent(activeCaptureId) : '';
   const hasCap = Boolean(activeCaptureId);
 
   return (
     <nav className="sidebar" aria-label="Primary navigation">
+      <div className="nav-section-label">{t.navSectionMonitor}</div>
       <NavLink to="/captures" end className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-        <Radio size={15} />
-        <span>Capture</span>
+        <span className="nav-item-main">
+          <Radio size={15} />
+          <span>{t.navCapture}</span>
+        </span>
+        {captureCount > 0 && <span className="nav-pill mono-num">{captureCount}</span>}
+      </NavLink>
+
+      <div className="nav-section-label">{t.navSectionAnalyze}</div>
+      <NavLink
+        to={hasCap ? `/captures/${cap}/overview` : '/overview'}
+        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
+      >
+        <span className="nav-item-main">
+          <BarChart3 size={15} />
+          <span>{t.navOverview}</span>
+        </span>
       </NavLink>
       <NavLink
-        to={hasCap ? `/captures/${cap}/overview` : '/captures'}
-        aria-disabled={!hasCap || undefined}
-        tabIndex={hasCap ? undefined : -1}
-        className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
+        to={hasCap ? `/captures/${cap}/timeline` : '/timeline'}
+        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
-        <BarChart3 size={15} />
-        <span>Overview</span>
+        <span className="nav-item-main">
+          <Clock size={15} />
+          <span>{t.navTimeline}</span>
+        </span>
       </NavLink>
       <NavLink
-        to={hasCap ? `/captures/${cap}/timeline` : '/captures'}
-        aria-disabled={!hasCap || undefined}
-        tabIndex={hasCap ? undefined : -1}
-        className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
+        to={hasCap ? `/captures/${cap}/locks` : '/locks'}
+        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
-        <Clock size={15} />
-        <span>Timeline</span>
+        <span className="nav-item-main">
+          <Lock size={15} />
+          <span>{t.navLocks}</span>
+        </span>
       </NavLink>
       <NavLink
-        to={hasCap ? `/captures/${cap}/locks` : '/captures'}
-        aria-disabled={!hasCap || undefined}
-        tabIndex={hasCap ? undefined : -1}
-        className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
+        to={hasCap ? `/captures/${cap}/sql` : '/sql'}
+        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
-        <Lock size={15} />
-        <span>Lock Graph</span>
+        <span className="nav-item-main">
+          <Database size={15} />
+          <span>{t.navSql}</span>
+        </span>
       </NavLink>
-      <NavLink
-        to={hasCap ? `/captures/${cap}/sql` : '/captures'}
-        aria-disabled={!hasCap || undefined}
-        tabIndex={hasCap ? undefined : -1}
-        className={({ isActive }) => `nav-item${isActive && hasCap ? ' active' : ''}${hasCap ? '' : ' disabled'}`}
-      >
-        <Database size={15} />
-        <span>SQL Hotspot</span>
-      </NavLink>
+
+      <div className="nav-section-label">{t.navSectionDiff}</div>
       <NavLink to="/compare" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
-        <GitCompare size={15} />
-        <span>Compare</span>
+        <span className="nav-item-main">
+          <GitCompare size={15} />
+          <span>{t.navCompare}</span>
+        </span>
       </NavLink>
     </nav>
   );

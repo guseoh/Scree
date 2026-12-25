@@ -1,11 +1,15 @@
 import { Fragment, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { useSqlHotspots } from '../api/queries';
 import { ErrorBanner } from '../components/common/CommonBadges';
+import { useToast } from '../components/common/ToastContext';
 import { formatMs } from '../components/common/format';
+import { useI18n } from '../i18n';
 
 export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) => void }) {
+  const { t } = useI18n();
+  const { notify } = useToast();
   const { id } = useParams();
   const [tab, setTab] = useState<'all' | 'nplus1'>('all');
   const [sortBy, setSortBy] = useState('totalTime');
@@ -33,31 +37,38 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
     setThresholdDraft(String(clamped));
   };
 
-  if (query.isLoading && !query.data) return <div className="empty-state">Loading SQL hotspots...</div>;
+  const copySql = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // ignore
+    }
+    notify(t.toastCopied, 'ok');
+  };
+
+  if (query.isLoading && !query.data) return <div className="empty-state">{t.loading}</div>;
   if (query.error) return <ErrorBanner error={query.error} />;
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">SQL Hotspots & N+1 Explorer</h1>
-          <p className="page-subtitle">
-            Normalized SQL fingerprints aggregated per capture without exposing literal values.
-          </p>
+          <h1 className="page-title">{t.sqlTitle}</h1>
+          <p className="page-subtitle">{t.sqlSubtitle}</p>
         </div>
-        <span className="badge badge-ok">Mode: {query.data?.sqlFingerprintMode ?? 'UNKNOWN'}</span>
+        <span className="badge badge-ok">{t.sqlModeBadge(query.data?.sqlFingerprintMode ?? 'UNKNOWN')}</span>
       </div>
 
-      <div className="card" style={{ padding: 10 }}>
+      <div className="card" style={{ padding: '11px 14px' }}>
         <div className="toolbar">
-          <div className="tabs" role="tablist" aria-label="SQL hotspot filter">
+          <div className="tabs" role="tablist" aria-label={t.sqlTitle}>
             <button
               role="tab"
               aria-selected={tab === 'all'}
               className={`tab-btn ${tab === 'all' ? 'active' : ''}`}
               onClick={() => setTab('all')}
             >
-              All SQL Hotspots ({query.data?.hotspots.length ?? 0})
+              {t.tabAllSql(query.data?.hotspots.length ?? 0)}
             </button>
             <button
               role="tab"
@@ -65,36 +76,36 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
               className={`tab-btn ${tab === 'nplus1' ? 'active' : ''}`}
               onClick={() => setTab('nplus1')}
             >
-              N+1 Suspected (
-              {(query.data?.hotspots ?? []).filter((h) => h.nPlusOneSuspectedLeases > 0).length})
+              {t.tabNPlusOne(
+                (query.data?.hotspots ?? []).filter((h) => h.nPlusOneSuspectedLeases > 0).length,
+              )}
             </button>
           </div>
 
           <div className="spacer" />
 
-          <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            Sort:
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+            {t.sortLabel}
             <select
-              className="select"
-              style={{ marginLeft: 6 }}
+              className="select select-compact"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
             >
-              <option value="totalTime">Total Time</option>
-              <option value="count">Execution Count</option>
-              <option value="p95">P95 Latency</option>
-              <option value="nPlusOne">N+1 Suspected Leases</option>
+              <option value="totalTime">{t.sortTotalTime}</option>
+              <option value="count">{t.sortCount}</option>
+              <option value="p95">{t.sortP95}</option>
+              <option value="nPlusOne">{t.sortNPlusOne}</option>
             </select>
           </label>
 
-          <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            N+1 Threshold:
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+            {t.thresholdLabel}
             <input
               type="number"
               min={2}
               max={100}
               className="input mono-num"
-              style={{ width: 64, marginLeft: 6 }}
+              style={{ width: 64, height: 32 }}
               value={thresholdDraft}
               onChange={(e) => {
                 setThresholdDraft(e.target.value);
@@ -111,26 +122,27 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
 
       <div className="card" style={{ opacity: query.isPlaceholderData ? 0.72 : 1 }}>
         {rows.length === 0 ? (
-          <div className="empty-state">No matching SQL fingerprints found.</div>
+          <div className="empty-state">{t.noSqlMsg}</div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
                   <th style={{ width: 28 }} />
-                  <th>Kind</th>
-                  <th>Normalized Template</th>
-                  <th>Count</th>
-                  <th>Total Time</th>
+                  <th>{t.colKind}</th>
+                  <th>{t.colTemplate}</th>
+                  <th>{t.colCount}</th>
+                  <th>{t.colTotalTime}</th>
                   <th>P95</th>
-                  <th>Max / Lease</th>
-                  <th>N+1 Leases</th>
+                  <th>{t.colMaxLease}</th>
+                  <th>{t.colNPlusOneLeases}</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((h) => {
                   const isOpen = expanded === h.sqlFingerprint;
                   const toggle = () => setExpanded(isOpen ? null : h.sqlFingerprint);
+                  const displaySql = h.sqlTemplate ?? h.sqlFingerprint;
                   return (
                     <Fragment key={h.sqlFingerprint}>
                       <tr
@@ -150,7 +162,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                           <span className="badge badge-muted">{h.sqlKind}</span>
                         </td>
                         <td>
-                          <code className="sql-code">{h.sqlTemplate ?? h.sqlFingerprint}</code>
+                          <code className="sql-code">{displaySql}</code>
                         </td>
                         <td className="mono-num">{h.executionCount.toLocaleString()}</td>
                         <td className="mono-num">
@@ -179,12 +191,23 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                       {isOpen && (
                         <tr>
                           <td colSpan={8} style={{ background: 'var(--bg-canvas)' }}>
-                            <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                Fingerprint: {h.sqlFingerprint} · Avg: {formatMs(h.avgDurationMs)}
+                            <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                              <div className="toolbar" style={{ justifyContent: 'space-between' }}>
+                                <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  Fingerprint: {h.sqlFingerprint} · Avg: {formatMs(h.avgDurationMs)}
+                                </span>
+                                <button
+                                  className="btn btn-sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void copySql(displaySql);
+                                  }}
+                                >
+                                  <Copy size={12} /> {t.copy}
+                                </button>
                               </div>
                               <div>
-                                <strong>Affected Routes:</strong>{' '}
+                                <strong>{t.affectedRoutes}</strong>{' '}
                                 {h.affectedRoutes.length > 0 ? (
                                   h.affectedRoutes.map((r) => (
                                     <span key={r} className="badge badge-muted mono" style={{ marginRight: 6 }}>
@@ -196,12 +219,12 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                                 )}
                               </div>
                               <div>
-                                <strong>Sample Leases:</strong>{' '}
+                                <strong>{t.sampleLeases}</strong>{' '}
                                 {h.sampleLeaseIds.map((lid) => (
                                   <button
                                     key={lid}
                                     className="link-btn"
-                                    style={{ marginRight: 8 }}
+                                    style={{ marginRight: 10 }}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       onSelectLease(lid);

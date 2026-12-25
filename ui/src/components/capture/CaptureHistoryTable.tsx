@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Edit2, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Edit2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import type { CaptureSummary } from '../../types/scree';
 import { CompletenessBadge } from '../common/CommonBadges';
 import { formatDurationNanos } from '../common/format';
@@ -16,6 +17,8 @@ export function CaptureHistoryTable({
   onSaveEdit,
   onReindex,
   onDelete,
+  onSeedDemo,
+  seedingDemo,
   savingId,
   reindexingId,
   deletingId,
@@ -31,28 +34,33 @@ export function CaptureHistoryTable({
   onSaveEdit: (item: { id: string; label: string; tags: string }, onDone: () => void) => void;
   onReindex: (captureId: string) => void;
   onDelete: (captureId: string) => void;
+  onSeedDemo: () => void;
+  seedingDemo: boolean;
   savingId?: string;
   reindexingId?: string;
   deletingId?: string;
 }) {
+  const { t } = useI18n();
   const [editing, setEditing] = useState<{ id: string; label: string; tags: string } | null>(null);
 
   return (
     <div className="card">
       <div className="card-title">
-        <span>Capture History ({captures.length})</span>
+        <span>{t.historyTitle(captures.length)}</span>
         <div className="toolbar">
           <input
             className="input"
-            placeholder="Filter label..."
-            aria-label="Filter captures by label"
+            style={{ width: 170, height: 32 }}
+            placeholder={t.filterLabelPlaceholder}
+            aria-label={t.filterLabelPlaceholder}
             value={labelFilter}
             onChange={(e) => onLabelFilterChange(e.target.value)}
           />
           <input
             className="input"
-            placeholder="Filter tag..."
-            aria-label="Filter captures by tag"
+            style={{ width: 150, height: 32 }}
+            placeholder={t.filterTagPlaceholder}
+            aria-label={t.filterTagPlaceholder}
             value={tagFilter}
             onChange={(e) => onTagFilterChange(e.target.value)}
           />
@@ -61,21 +69,28 @@ export function CaptureHistoryTable({
 
       {captures.length === 0 ? (
         <div className="empty-state">
-          No captures recorded in local SQLite store yet. Start a capture above to begin profiling.
+          <h3 className="empty-state-title">{t.historyEmptyTitle}</h3>
+          <p className="empty-state-desc">{t.historyEmptyDesc}</p>
+          <div className="empty-state-actions">
+            <button className="btn btn-primary" onClick={onSeedDemo} disabled={seedingDemo}>
+              <Sparkles size={14} />
+              {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
+            </button>
+          </div>
         </div>
       ) : (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ width: 32 }}>Cmp</th>
-                <th>Label / ID</th>
-                <th>Status</th>
-                <th>Duration</th>
-                <th>Events (Drop)</th>
-                <th>Pool</th>
-                <th>SQL Mode</th>
-                <th>Actions</th>
+                <th style={{ width: 38 }}>{t.colCmp}</th>
+                <th>{t.colLabelId}</th>
+                <th>{t.colStatus}</th>
+                <th>{t.colDuration}</th>
+                <th>{t.colEventsDrop}</th>
+                <th>{t.colPool}</th>
+                <th>{t.colSqlMode}</th>
+                <th>{t.colActions}</th>
               </tr>
             </thead>
             <tbody>
@@ -96,15 +111,17 @@ export function CaptureHistoryTable({
                     </td>
                     <td>
                       {isEditing ? (
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                           <input
                             className="input"
+                            style={{ width: 180, height: 30 }}
                             aria-label="Edit capture label"
                             value={editing.label}
                             onChange={(e) => setEditing({ ...editing, label: e.target.value })}
                           />
                           <input
                             className="input"
+                            style={{ width: 150, height: 30 }}
                             placeholder="tags"
                             aria-label="Edit capture tags"
                             value={editing.tags}
@@ -115,10 +132,10 @@ export function CaptureHistoryTable({
                             disabled={isSaving}
                             onClick={() => onSaveEdit(editing, () => setEditing(null))}
                           >
-                            {isSaving ? 'Saving...' : 'Save'}
+                            {isSaving ? t.saving : t.save}
                           </button>
                           <button className="btn btn-sm" disabled={isSaving} onClick={() => setEditing(null)}>
-                            Cancel
+                            {t.cancel}
                           </button>
                         </div>
                       ) : (
@@ -130,7 +147,7 @@ export function CaptureHistoryTable({
                           >
                             {c.label}
                           </button>
-                          <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
                             {c.captureId}
                             {c.tags.length > 0 && ` · [${c.tags.join(', ')}]`}
                           </div>
@@ -154,11 +171,18 @@ export function CaptureHistoryTable({
                       <span className="badge badge-muted">{c.sqlFingerprintMode}</span>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', gap: 4 }}>
+                      <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
                         <button
                           className="btn btn-sm"
-                          title="Edit label and tags"
-                          aria-label={`Edit ${c.label}`}
+                          onClick={() => onOpenCapture(c.captureId)}
+                          title={t.actionOpen}
+                        >
+                          <ArrowUpRight size={12} /> {t.actionOpen}
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          title={t.actionEdit}
+                          aria-label={`${t.actionEdit} ${c.label}`}
                           disabled={isSaving || isDeleting}
                           onClick={() =>
                             setEditing({ id: c.captureId, label: c.label, tags: c.tags.join(', ') })
@@ -168,8 +192,8 @@ export function CaptureHistoryTable({
                         </button>
                         <button
                           className="btn btn-sm"
-                          title="Reindex from events.jsonl"
-                          aria-label={`Reindex ${c.label}`}
+                          title={t.actionReindex}
+                          aria-label={`${t.actionReindex} ${c.label}`}
                           disabled={isReindexing || isDeleting}
                           onClick={() => onReindex(c.captureId)}
                         >
@@ -177,11 +201,11 @@ export function CaptureHistoryTable({
                         </button>
                         <button
                           className="btn btn-danger btn-sm"
-                          title="Delete capture"
-                          aria-label={`Delete ${c.label}`}
+                          title={t.actionDelete}
+                          aria-label={`${t.actionDelete} ${c.label}`}
                           disabled={isDeleting || isReindexing}
                           onClick={() => {
-                            if (window.confirm(`Delete capture "${c.label}" and its local events?`)) {
+                            if (window.confirm(t.confirmDelete(c.label))) {
                               onDelete(c.captureId);
                             }
                           }}

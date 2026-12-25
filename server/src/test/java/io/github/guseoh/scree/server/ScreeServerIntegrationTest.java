@@ -269,7 +269,19 @@ class ScreeServerIntegrationTest {
                 assertFalse(Files.exists(capturesDir.resolve(cap2)));
                 assertEquals(404, get(client, api + "/captures/" + cap2 + "/overview").statusCode());
 
-                // 9. Stop target -> verify 502 TARGET_APP_UNREACHABLE
+                // 9. Demo seed endpoint generates realistic Before/After pair analyzable across all views
+                HttpResponse<String> demoResp = post(client, api + "/demo/seed", "");
+                assertEquals(200, demoResp.statusCode());
+                assertEquals(2, JSON.readTree(demoResp.body()).get("captures").size());
+                HttpResponse<String> demoOverview = get(client, api + "/captures/demo-checkout-before/overview");
+                assertEquals(200, demoOverview.statusCode());
+                JsonNode demoOvJson = JSON.readTree(demoOverview.body());
+                assertTrue(demoOvJson.get("kpis").get("lockWaitObservations").asLong() > 0);
+                assertTrue(demoOvJson.get("kpis").get("nPlusOneSuspectedLeases").asLong() > 0);
+                assertTrue(demoOvJson.get("kpis").get("osivExtendedLeases").asLong() > 0);
+                assertEquals(200, get(client, api + "/compare?base=demo-checkout-before&target=demo-checkout-after").statusCode());
+
+                // 10. Stop target -> verify 502 TARGET_APP_UNREACHABLE
                 targetServer.stop(0);
                 HttpResponse<String> unreachable = post(client, api + "/captures/start", "{}");
                 assertEquals(502, unreachable.statusCode());

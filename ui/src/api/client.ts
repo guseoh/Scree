@@ -92,6 +92,10 @@ export const api = {
     });
     return res.captures;
   },
+  seedDemo: async () => {
+    const res = await requestJson<{ captures: CaptureSummary[] }>('/api/demo/seed', { method: 'POST' });
+    return res.captures;
+  },
   patchCapture: (captureId: string, body: { label?: string; tags?: string[] }) =>
     requestJson<CaptureSummary>(`/api/captures/${encodeURIComponent(captureId)}`, {
       method: 'PATCH',
