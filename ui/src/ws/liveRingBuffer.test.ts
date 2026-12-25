@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+import type { LiveLeaseItem } from '../types/scree';
+import {
+  applySnapshot,
+  applyTick,
+  checkSeqGap,
+  createRingBufferState,
+  groupLeasesIntoLanes,
+} from './liveRingBuffer';
+
+function makeLease(leaseId: number, connId: number, startMs: number, endMs: number): LiveLeaseItem {
+  return {
+    leaseId,
+    mysqlConnectionId: connId,
+    acquireStartNanos: (startMs - 1) * 1_000_000,
+    startOffsetNanos: startMs * 1_000_000,
+    endOffsetNanos: endMs * 1_000_000,
+    route: 'GET /api/orders',
+    hasLockWait: false,
+    osivExtended: false,
+    txEndOffsetNanos: null,
+    slices: [
+      {
+        category: 'JDBC_EXECUTE',
+        startOffsetNanos: startMs * 1_000_000,
+        endOffsetNanos: endMs * 1_000_000,
+      },
+    ],
+  };
+}
+
+describe('liveRingBuffer', () => {
+  it('detects sequence gaps that require RESYNC', () => {
+    expect(checkSeqGap(null, 5)).toBe(false);
+    expect(checkSeqGap(5, 6)).toBe(false);
+    expect(checkSeqGap(5, 8)).toBe(true);
+  });
+
+  it('deduplicates leases, enforces max cap, and ignores stale seq ticks', () => {
+    let state = applySnapshot(10, [makeLease(1, 42, 10, 20), makeLease(2, 38, 12, 25)], [], [], 3);
+    expect(state.leases).toHaveLength(2);
+
+    // Stale tick must be ignored
+    const stale = applyTick(state, 9, 30_000_000, [makeLease(99, 42, 1, 2)], [], [], 3);
+    expect(stale.needsResync).toBe(false);
+    expect(stale.state.leases).toHaveLength(2);
+
+    // Normal sequential tick appending duplicate + new leases trims to cap=3
+    const next = applyTick(
+      state,
+      11,
+      50_000_000,
+      [makeLease(2, 38, 12, 26), makeLease(3, 42, 30, 40), makeLease(4, 42, 42, 50)],
+      [],
+      [],
+      3,
+    );
+    expect(next.needsResync).toBe(false);
+    expect(next.state.leases.map((l) => l.leaseId)).toEqual([2, 3, 4]);
+
+    // Gap tick flags needsResync
+    const gap = applyTick(next.state, 15, 60_000_000, [], [], [], 3);
+    expect(gap.needsResync).toBe(true);
+    expect(gap.state.lastSeq).toBe(15);
+  });
+
+  it('groups leases by physical MySQL connection ID sorted ascending', () => {
+    const empty = createRingBufferState();
+    expect(groupLeasesIntoLanes(empty.leases)).toEqual([]);
+
+    const lanes = groupLeasesIntoLanes([
+      makeLease(10, 99, 20, 30),
+      makeLease(11, 42, 10, 15),
+      makeLease(12, 99, 5, 12),
+    ]);
+    expect(lanes.map((l) => l.mysqlConnectionId)).toEqual([42, 99]);
+    expect(lanes[1].leases.map((l) => l.leaseId)).toEqual([12, 10]);
+  });
+});

@@ -8,10 +8,29 @@ dependencies {
     implementation platform(springBootBom)
     implementation 'tools.jackson.core:jackson-databind'
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
+    implementation 'org.apache.tomcat.embed:tomcat-embed-core'
+    implementation 'org.apache.tomcat.embed:tomcat-embed-websocket'
 
     testImplementation project(':capture')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+    def uiDist = rootProject.file('ui/dist')
+    if (uiDist.exists()) {
+        from(uiDist) {
+            into 'static'
+        }
+    }
+}
+
+tasks.register('runServer', JavaExec) {
+    group = 'application'
+    description = 'Starts the local Scree web server (REST + WebSocket + SPA).'
+    mainClass = 'io.github.guseoh.scree.server.ScreeServerMain'
+    classpath = sourceSets.main.runtimeClasspath
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
 test {

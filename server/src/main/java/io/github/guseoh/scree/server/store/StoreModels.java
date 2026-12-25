@@ -45,6 +45,7 @@ public final class StoreModels {
             String route,
             Long requestId,
             Long transactionId,
+            Long txEndOffsetNanos,
             String leaseStatus,
             boolean osivExtended,
             boolean hasLockWait,
@@ -74,6 +75,16 @@ public final class StoreModels {
             List<PollGapView> pollGaps
     ) {}
 
+    public record TransactionSummary(
+            long transactionId,
+            String managerType,
+            String outcome,
+            boolean ambiguous,
+            long startOffsetNanos,
+            long endOffsetNanos,
+            long durationNanos
+    ) {}
+
     public record LeaseDetailView(
             long leaseId,
             long acquireAttemptId,
@@ -81,6 +92,7 @@ public final class StoreModels {
             String mysqlSessionStatus,
             Long acquiredRequestId,
             Long acquiredTransactionId,
+            TransactionSummary transaction,
             String routeTemplate,
             String leaseStatus,
             boolean hasOverlappingEvents,

@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import {
+  formatAxisTime,
+  formatCountDelta,
+  formatDelta,
+  formatDurationNanos,
+  formatPercent,
+} from './format';
+
+describe('format helpers', () => {
+  it('formats durations and axis labels', () => {
+    expect(formatDurationNanos(0)).toBe('0 ms');
+    expect(formatDurationNanos(42_500_000)).toBe('42.5 ms');
+    expect(formatDurationNanos(12_340_000_000)).toBe('12.34 s');
+    expect(formatAxisTime(500_000_000)).toBe('500ms');
+    expect(formatAxisTime(2_500_000_000)).toBe('2.50s');
+    expect(formatAxisTime(15_000_000_000)).toBe('15.0s');
+  });
+
+  it('formats percentages and deltas cleanly', () => {
+    expect(formatPercent(0.542)).toBe('54.2%');
+    expect(formatDelta(-12.345)).toBe('-12.35 ms');
+    expect(formatDelta(4.2)).toBe('+4.20 ms');
+    expect(formatCountDelta(-5)).toBe('-5');
+    expect(formatCountDelta(3)).toBe('+3');
+    expect(formatCountDelta(0)).toBe('0');
+  });
+});

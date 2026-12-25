@@ -27,3 +27,8 @@ captures/
 *.pcapng
 /experiments/**/raw/
 /results/**/raw/
+
+# Frontend build output and dependencies
+ui/node_modules/
+ui/dist/
+*.tsbuildinfo
