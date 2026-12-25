@@ -24,6 +24,19 @@ testing {
                 implementation 'org.testcontainers:testcontainers-mysql'
                 implementation 'org.testcontainers:testcontainers-junit-jupiter'
             }
+            targets {
+                all {
+                    testTask.configure {
+                        testLogging {
+                            events 'failed'
+                            exceptionFormat = 'full'
+                            showExceptions = true
+                            showCauses = true
+                            showStackTraces = true
+                        }
+                    }
+                }
+            }
         }
     }
 }

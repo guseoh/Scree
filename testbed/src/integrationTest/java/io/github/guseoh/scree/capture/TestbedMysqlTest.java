@@ -612,6 +612,8 @@ class TestbedMysqlTest {
                 "spring.datasource.password=" + MYSQL.getPassword(),
                 "spring.datasource.hikari.maximum-pool-size=" + poolSize,
                 "spring.jpa.open-in-view=" + osiv,
+                "server.error.include-message=always",
+                "server.error.include-exception=true",
                 "scree.control.enabled=true",
                 "scree.captures.dir=" + capturesDir);
         return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
