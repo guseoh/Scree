@@ -15,12 +15,21 @@ import java.util.regex.Pattern;
 /**
  * Strips comments and literal values from SQL statements to produce deterministic fingerprints
  * without retaining raw parameters or sensitive literal values.
+ * Handles MySQL single/double-quoted strings, backtick identifiers, --/# comments, block comments,
+ * hex literals, leading-dot decimals, and scientific notation.
  */
 public final class SqlNormalizer {
     public static final int MAX_TEMPLATE_LENGTH = 512;
     private static final Pattern IN_LIST_PATTERN =
             Pattern.compile("(?i)\\bIN\\s*\\(\\s*\\?(?:\\s*,\\s*\\?)*\\s*\\)");
     private static final HexFormat HEX = HexFormat.of();
+    private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
+    });
 
     private SqlNormalizer() {}
 
@@ -46,9 +55,9 @@ public final class SqlNormalizer {
         int i = 0;
         while (i < len) {
             char c = sql.charAt(i);
-            // Single-line comment: -- ...
-            if (c == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
-                i += 2;
+            // Single-line comment: -- ... or MySQL # ...
+            if ((c == '-' && i + 1 < len && sql.charAt(i + 1) == '-') || c == '#') {
+                i += (c == '#') ? 1 : 2;
                 while (i < len && sql.charAt(i) != '\n') {
                     i++;
                 }
@@ -65,16 +74,16 @@ public final class SqlNormalizer {
                 out.append(' ');
                 continue;
             }
-            // Single-quoted string literal: '...' with '' or \' escapes
-            if (c == '\'') {
-                out.append('?');
+            // Backtick-quoted MySQL identifier: `...` with `` escape (preserve verbatim)
+            if (c == '`') {
+                out.append(c);
                 i++;
                 while (i < len) {
-                    char s = sql.charAt(i);
-                    if (s == '\\' && i + 1 < len) {
-                        i += 2;
-                    } else if (s == '\'') {
-                        if (i + 1 < len && sql.charAt(i + 1) == '\'') {
+                    char b = sql.charAt(i);
+                    out.append(b);
+                    if (b == '`') {
+                        if (i + 1 < len && sql.charAt(i + 1) == '`') {
+                            out.append('`');
                             i += 2;
                         } else {
                             i++;
@@ -84,6 +93,23 @@ public final class SqlNormalizer {
                         i++;
                     }
                 }
+                continue;
+            }
+            // Single-quoted ('...') or MySQL double-quoted ("...") string literal
+            if (c == '\'' || c == '"') {
+                out.append('?');
+                i = skipQuotedLiteral(sql, i + 1, c);
+                continue;
+            }
+            // Leading-dot decimal literal: .5, .25e-3 (when not preceded by identifier char)
+            if (c == '.' && i + 1 < len && isDigit(sql.charAt(i + 1))
+                    && (i == 0 || !isIdentPart(sql.charAt(i - 1)))) {
+                out.append('?');
+                i++;
+                while (i < len && isDigit(sql.charAt(i))) {
+                    i++;
+                }
+                i = skipExponent(sql, i);
                 continue;
             }
             // Numeric literal (only when not attached to an identifier char)
@@ -104,6 +130,7 @@ public final class SqlNormalizer {
                             i++;
                         }
                     }
+                    i = skipExponent(sql, i);
                 }
                 continue;
             }
@@ -111,6 +138,45 @@ public final class SqlNormalizer {
             i++;
         }
         return out.toString();
+    }
+
+    private static int skipQuotedLiteral(String sql, int start, char quote) {
+        int len = sql.length();
+        int i = start;
+        while (i < len) {
+            char s = sql.charAt(i);
+            if (s == '\\' && i + 1 < len) {
+                i += 2;
+            } else if (s == quote) {
+                if (i + 1 < len && sql.charAt(i + 1) == quote) {
+                    i += 2;
+                } else {
+                    i++;
+                    break;
+                }
+            } else {
+                i++;
+            }
+        }
+        return i;
+    }
+
+    private static int skipExponent(String sql, int pos) {
+        int len = sql.length();
+        if (pos < len && (sql.charAt(pos) == 'e' || sql.charAt(pos) == 'E')) {
+            int j = pos + 1;
+            if (j < len && (sql.charAt(j) == '+' || sql.charAt(j) == '-')) {
+                j++;
+            }
+            if (j < len && isDigit(sql.charAt(j))) {
+                j++;
+                while (j < len && isDigit(sql.charAt(j))) {
+                    j++;
+                }
+                return j;
+            }
+        }
+        return pos;
     }
 
     private static String collapseWhitespace(String input) {
@@ -136,11 +202,19 @@ public final class SqlNormalizer {
     }
 
     private static SqlKind classify(String normalized) {
-        int space = normalized.indexOf(' ');
-        String first = (space < 0 ? normalized : normalized.substring(0, space)).toUpperCase(Locale.ROOT);
-        if (first.startsWith("(")) {
-            first = first.substring(1);
+        int len = normalized.length();
+        int i = 0;
+        while (i < len && (normalized.charAt(i) == '(' || Character.isWhitespace(normalized.charAt(i)))) {
+            i++;
         }
+        int start = i;
+        while (i < len && isAsciiLetter(normalized.charAt(i))) {
+            i++;
+        }
+        if (i == start) {
+            return SqlKind.OTHER;
+        }
+        String first = normalized.substring(start, i).toUpperCase(Locale.ROOT);
         return switch (first) {
             case "SELECT", "WITH" -> SqlKind.SELECT;
             case "INSERT", "REPLACE" -> SqlKind.INSERT;
@@ -158,17 +232,18 @@ public final class SqlNormalizer {
     }
 
     private static String sha256Prefix16(String input) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            return HEX.formatHex(hash, 0, 8);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
-        }
+        MessageDigest digest = SHA256.get();
+        digest.reset();
+        byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+        return HEX.formatHex(hash, 0, 8);
     }
 
     private static boolean isDigit(char c) {
         return c >= '0' && c <= '9';
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
     private static boolean isHexDigit(char c) {
@@ -176,6 +251,6 @@ public final class SqlNormalizer {
     }
 
     private static boolean isIdentPart(char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit(c) || c == '_' || c == '$';
+        return isAsciiLetter(c) || isDigit(c) || c == '_' || c == '$';
     }
 }

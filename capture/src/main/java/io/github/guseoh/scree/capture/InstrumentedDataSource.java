@@ -55,30 +55,52 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
         try {
             raw = delegate.get();
         } catch (SQLException | RuntimeException | Error original) {
+            boolean recorded = false;
+            try {
+                long end = capture.now();
+                capture.record(call, new LeaseAcquireEvent(
+                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                        "LEASE_ACQUIRE", call.start(), end, end - call.start(),
+                        call.threadId(), call.requestId(), call.transactionId(),
+                        poolName, attemptId, null, "FAILURE", null, null,
+                        CaptureSession.safeError(original)
+                ), 0);
+                recorded = true;
+            } finally {
+                if (!recorded) {
+                    capture.cancel(call);
+                }
+            }
+            throw original;
+        }
+        boolean recorded = false;
+        try {
             long end = capture.now();
+            long leaseId = capture.id();
+            OptionalLong sessionId = ConnectorJSessionId.read(raw);
+            Connection wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call);
             capture.record(call, new LeaseAcquireEvent(
                     ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
                     "LEASE_ACQUIRE", call.start(), end, end - call.start(),
                     call.threadId(), call.requestId(), call.transactionId(),
-                    poolName, attemptId, null, "FAILURE", null, null,
-                    CaptureSession.safeError(original)
-            ), 0);
-            throw original;
+                    poolName, attemptId, leaseId, "SUCCESS",
+                    sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
+                    sessionId.isPresent() ? sessionId.getAsLong() : null,
+                    null
+            ), 1);
+            recorded = true;
+            return wrapped;
+        } catch (Throwable failure) {
+            if (!recorded) {
+                capture.cancel(call);
+                try {
+                    raw.close();
+                } catch (SQLException | RuntimeException suppressed) {
+                    failure.addSuppressed(suppressed);
+                }
+            }
+            throw failure;
         }
-        long end = capture.now();
-        long leaseId = capture.id();
-        OptionalLong sessionId = ConnectorJSessionId.read(raw);
-        Connection wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call);
-        capture.record(call, new LeaseAcquireEvent(
-                ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
-                "LEASE_ACQUIRE", call.start(), end, end - call.start(),
-                call.threadId(), call.requestId(), call.transactionId(),
-                poolName, attemptId, leaseId, "SUCCESS",
-                sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
-                sessionId.isPresent() ? sessionId.getAsLong() : null,
-                null
-        ), 1);
-        return wrapped;
     }
 
     @FunctionalInterface

@@ -67,11 +67,21 @@ public final class TemporalAttributionEngine {
         List<LeaseTimeSliceRecord> slices = new ArrayList<>(built.size());
         int order = 0;
         for (MutableSlice slice : built) {
-            if (slice.end > slice.start) {
-                slices.add(new LeaseTimeSliceRecord(
-                        leaseId, order++, slice.attribution, slice.sourceEventId,
-                        slice.start, slice.end, slice.end - slice.start));
+            if (slice.end <= slice.start) {
+                continue;
             }
+            if (slice.attribution == AttributionCategory.UNKNOWN && !slices.isEmpty()) {
+                LeaseTimeSliceRecord prev = slices.getLast();
+                if (prev.attribution() == AttributionCategory.UNKNOWN && prev.endOffsetNanos() == slice.start) {
+                    slices.set(slices.size() - 1, new LeaseTimeSliceRecord(
+                            leaseId, prev.sliceOrder(), AttributionCategory.UNKNOWN, null,
+                            prev.startOffsetNanos(), slice.end, slice.end - prev.startOffsetNanos()));
+                    continue;
+                }
+            }
+            slices.add(new LeaseTimeSliceRecord(
+                    leaseId, order++, slice.attribution, slice.sourceEventId,
+                    slice.start, slice.end, slice.end - slice.start));
         }
         return new AttributionResult(List.copyOf(slices), hasOverlap);
     }

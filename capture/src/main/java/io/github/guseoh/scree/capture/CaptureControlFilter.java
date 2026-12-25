@@ -1,6 +1,5 @@
 package io.github.guseoh.scree.capture;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.guseoh.scree.core.event.SqlFingerprintMode;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -8,14 +7,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,30 +23,55 @@ import java.util.Objects;
  */
 public final class CaptureControlFilter extends OncePerRequestFilter {
     public static final String DEFAULT_BASE_PATH = "/internal/scree";
+    static final int MAX_REQUEST_BODY_BYTES = 16 * 1024;
+    static final int MAX_BUFFER_CAPACITY = 1_048_576;
+    static final int MAX_DURATION_SECONDS = 86_400;
+    static final int MAX_LABEL_LENGTH = 200;
+    static final int MAX_TAGS_COUNT = 32;
+    static final int MAX_TAG_LENGTH = 64;
 
     private final CaptureController controller;
     private final String basePath;
     private final boolean enabled;
     private final boolean prodProfileActive;
     private final boolean allowInProd;
-    private final JsonMapper mapper = JsonMapper.builder()
-            .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_NULL))
-            .build();
 
     public CaptureControlFilter(CaptureController controller, String basePath, boolean enabled,
                                 boolean prodProfileActive, boolean allowInProd) {
         this.controller = Objects.requireNonNull(controller, "controller");
-        String normalized = (basePath == null || basePath.isBlank()) ? DEFAULT_BASE_PATH : basePath.trim();
-        this.basePath = normalized.endsWith("/") ? normalized.substring(0, normalized.length() - 1) : normalized;
+        this.basePath = normalizeBasePath(basePath);
         this.enabled = enabled;
         this.prodProfileActive = prodProfileActive;
         this.allowInProd = allowInProd;
     }
 
+    static String normalizeBasePath(String rawBasePath) {
+        String normalized = (rawBasePath == null || rawBasePath.isBlank()) ? DEFAULT_BASE_PATH : rawBasePath.trim();
+        while (normalized.length() > 1 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if ("/".equals(normalized) || !normalized.startsWith("/")) {
+            throw new IllegalArgumentException("basePath must start with '/' and must not be root '/'");
+        }
+        return normalized;
+    }
+
+    static String stripContextPath(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        if (uri == null) {
+            return "";
+        }
+        String ctx = request.getContextPath();
+        if (ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) {
+            return uri.substring(ctx.length());
+        }
+        return uri;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        String path = request.getRequestURI();
+        String path = stripContextPath(request);
         if (!enabled || !matchesBasePath(path)) {
             chain.doFilter(request, response);
             return;
@@ -59,9 +81,9 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
                     "CONTROL_DISABLED_IN_PROD", "Scree control endpoint is disabled when a production profile is active.");
             return;
         }
-        if (!isLoopback(request.getRemoteAddr())) {
+        if (hasProxyHeaders(request) || !isLoopback(request.getRemoteAddr())) {
             writeError(response, HttpServletResponse.SC_FORBIDDEN,
-                    "LOCALHOST_ONLY", "Scree control endpoint accepts loopback requests only.");
+                    "LOCALHOST_ONLY", "Scree control endpoint accepts direct loopback requests only.");
             return;
         }
         String subPath = path.substring(basePath.length());
@@ -85,9 +107,13 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
         CaptureController.StartRequest startRequest;
         try {
             startRequest = parseStartRequest(request);
+        } catch (BodyTooLargeException tooLarge) {
+            writeError(response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE,
+                    "INVALID_CAPTURE_CONFIG", tooLarge.getMessage());
+            return;
         } catch (RuntimeException invalid) {
             writeError(response, HttpServletResponse.SC_BAD_REQUEST,
-                    "INVALID_CAPTURE_CONFIG", "Invalid capture start request.");
+                    "INVALID_CAPTURE_CONFIG", "Invalid capture start request: " + invalid.getMessage());
             return;
         }
         try {
@@ -96,25 +122,24 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
         } catch (CaptureController.CaptureAlreadyRunningException conflict) {
             writeError(response, HttpServletResponse.SC_CONFLICT,
                     "CAPTURE_ALREADY_RUNNING", conflict.getMessage());
+        } catch (IllegalArgumentException invalid) {
+            writeError(response, HttpServletResponse.SC_BAD_REQUEST,
+                    "INVALID_CAPTURE_CONFIG", invalid.getMessage());
+        } catch (IOException ioFailure) {
+            writeError(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "CAPTURE_START_FAILED", "Failed to start capture session.");
         }
     }
 
     private void handleStop(HttpServletResponse response) throws IOException {
         try {
             CaptureController.StopResult raw = controller.stop();
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("captureId", raw.captureId());
-            body.put("state", raw.state());
-            body.put("completeness", raw.completeness());
-            Map<String, Object> summary = new LinkedHashMap<>();
-            summary.put("observedEvents", raw.summary().observed());
-            summary.put("writtenEvents", raw.summary().written());
-            summary.put("droppedEvents", raw.summary().dropped());
-            summary.put("unwrittenEvents", raw.summary().unwritten());
-            summary.put("openLeases", raw.summary().openLeases());
-            summary.put("writerFailed", raw.summary().writerFailed());
-            summary.put("drainTimedOut", raw.summary().drainTimedOut());
-            body.put("summary", summary);
+            StopResponse body = new StopResponse(
+                    raw.captureId(),
+                    raw.state(),
+                    raw.completeness(),
+                    raw.summary().toDto()
+            );
             writeJson(response, HttpServletResponse.SC_OK, body);
         } catch (CaptureController.NoActiveCaptureException conflict) {
             writeError(response, HttpServletResponse.SC_CONFLICT,
@@ -123,72 +148,160 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
     }
 
     private CaptureController.StartRequest parseStartRequest(HttpServletRequest request) throws IOException {
-        String body = new String(request.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String body = readBoundedBody(request.getInputStream(), MAX_REQUEST_BODY_BYTES);
         if (body.isBlank()) {
             return new CaptureController.StartRequest("capture", List.of(), null, null,
                     SqlFingerprintMode.NORMALIZED, null);
         }
-        JsonNode root = mapper.readTree(body);
-        String label = root.hasNonNull("label") ? root.get("label").asString() : "capture";
-        List<String> tags = new ArrayList<>();
-        if (root.has("tags") && root.get("tags").isArray()) {
-            for (JsonNode tag : root.get("tags")) {
-                if (tag.isString()) {
-                    tags.add(tag.asString());
-                }
+        JsonNode root = ScreeEventJson.MAPPER.readTree(body);
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("request body must be a JSON object");
+        }
+        String label = "capture";
+        if (root.has("label") && !root.get("label").isNull()) {
+            if (!root.get("label").isString()) {
+                throw new IllegalArgumentException("label must be a string");
+            }
+            label = root.get("label").asString().trim();
+            if (label.isEmpty() || label.length() > MAX_LABEL_LENGTH) {
+                throw new IllegalArgumentException("label length must be between 1 and " + MAX_LABEL_LENGTH);
             }
         }
-        Integer durationSeconds = root.hasNonNull("durationSeconds") ? root.get("durationSeconds").asInt() : null;
-        if (durationSeconds != null && durationSeconds <= 0) {
-            throw new IllegalArgumentException("durationSeconds must be positive");
+        List<String> tags = new ArrayList<>();
+        if (root.has("tags") && !root.get("tags").isNull()) {
+            JsonNode tagsNode = root.get("tags");
+            if (!tagsNode.isArray()) {
+                throw new IllegalArgumentException("tags must be an array of strings");
+            }
+            if (tagsNode.size() > MAX_TAGS_COUNT) {
+                throw new IllegalArgumentException("tags must contain at most " + MAX_TAGS_COUNT + " items");
+            }
+            for (JsonNode tag : tagsNode) {
+                if (!tag.isString()) {
+                    throw new IllegalArgumentException("each tag must be a string");
+                }
+                String value = tag.asString();
+                if (value.length() > MAX_TAG_LENGTH) {
+                    throw new IllegalArgumentException("tag length must not exceed " + MAX_TAG_LENGTH);
+                }
+                tags.add(value);
+            }
         }
-        Integer bufferCapacity = root.hasNonNull("bufferCapacity") ? root.get("bufferCapacity").asInt() : null;
-        if (bufferCapacity != null && bufferCapacity <= 0) {
-            throw new IllegalArgumentException("bufferCapacity must be positive");
+        Integer durationSeconds = readPositiveBoundedInt(root, "durationSeconds", MAX_DURATION_SECONDS);
+        Integer bufferCapacity = readPositiveBoundedInt(root, "bufferCapacity", MAX_BUFFER_CAPACITY);
+        SqlFingerprintMode mode = SqlFingerprintMode.NORMALIZED;
+        if (root.has("sqlFingerprintMode") && !root.get("sqlFingerprintMode").isNull()) {
+            if (!root.get("sqlFingerprintMode").isString()) {
+                throw new IllegalArgumentException("sqlFingerprintMode must be a string");
+            }
+            mode = SqlFingerprintMode.valueOf(root.get("sqlFingerprintMode").asString());
         }
-        SqlFingerprintMode mode = root.hasNonNull("sqlFingerprintMode")
-                ? SqlFingerprintMode.valueOf(root.get("sqlFingerprintMode").asString())
-                : SqlFingerprintMode.NORMALIZED;
         CaptureController.LockPollingConfig lockPolling = null;
-        if (root.hasNonNull("lockPolling") && root.get("lockPolling").isObject()) {
+        if (root.has("lockPolling") && !root.get("lockPolling").isNull()) {
             JsonNode lp = root.get("lockPolling");
-            boolean lpEnabled = lp.has("enabled") && lp.get("enabled").asBoolean();
-            Integer intervalMs = lp.hasNonNull("intervalMs") ? lp.get("intervalMs").asInt() : null;
+            if (!lp.isObject()) {
+                throw new IllegalArgumentException("lockPolling must be a JSON object");
+            }
+            boolean lpEnabled = lp.has("enabled") && lp.get("enabled").isBoolean() && lp.get("enabled").asBoolean();
+            Integer intervalMs = readPositiveBoundedInt(lp, "intervalMs", MySqlLockPoller.MAX_INTERVAL_MS * 10);
             lockPolling = new CaptureController.LockPollingConfig(lpEnabled, intervalMs);
         }
         return new CaptureController.StartRequest(label, tags, durationSeconds, bufferCapacity, mode, lockPolling);
+    }
+
+    private static Integer readPositiveBoundedInt(JsonNode obj, String field, int max) {
+        if (!obj.has(field) || obj.get(field).isNull()) {
+            return null;
+        }
+        JsonNode node = obj.get(field);
+        if (!node.isIntegralNumber()) {
+            throw new IllegalArgumentException(field + " must be an integer");
+        }
+        int val = node.asInt();
+        if (val <= 0 || val > max) {
+            throw new IllegalArgumentException(field + " must be between 1 and " + max);
+        }
+        return val;
+    }
+
+    private static String readBoundedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[2048];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            total += n;
+            if (total > maxBytes) {
+                throw new BodyTooLargeException("Request body exceeds " + maxBytes + " bytes.");
+            }
+            out.write(buf, 0, n);
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static boolean hasProxyHeaders(HttpServletRequest request) {
+        return request.getHeader("Forwarded") != null || request.getHeader("X-Forwarded-For") != null;
     }
 
     private boolean matchesBasePath(String path) {
         return path != null && (path.equals(basePath) || path.startsWith(basePath + "/"));
     }
 
+    /** Matches literal loopback IPv4/IPv6 addresses without triggering blocking DNS lookups. */
     static boolean isLoopback(String remoteAddr) {
         if (remoteAddr == null || remoteAddr.isBlank()) {
             return false;
         }
-        if ("127.0.0.1".equals(remoteAddr) || "::1".equals(remoteAddr) || "0:0:0:0:0:0:0:1".equals(remoteAddr)) {
+        String addr = remoteAddr.trim();
+        if ("::1".equals(addr) || "0:0:0:0:0:0:0:1".equals(addr) || "127.0.0.1".equals(addr)) {
             return true;
         }
-        try {
-            return InetAddress.getByName(remoteAddr).isLoopbackAddress();
-        } catch (UnknownHostException ignored) {
-            return false;
+        if (addr.startsWith("127.")) {
+            String[] parts = addr.split("\\.");
+            if (parts.length == 4) {
+                for (String p : parts) {
+                    try {
+                        int octet = Integer.parseInt(p);
+                        if (octet < 0 || octet > 255) {
+                            return false;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        return false;
+                    }
+                }
+                return true;
+            }
         }
+        return false;
     }
 
     private void writeError(HttpServletResponse response, int status, String code, String message) throws IOException {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("errorCode", code);
-        payload.put("message", message);
-        payload.put("details", Map.of());
-        writeJson(response, status, payload);
+        writeJson(response, status, new ErrorResponse(code, message, Map.of()));
     }
 
     private void writeJson(HttpServletResponse response, int status, Object body) throws IOException {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType("application/json");
-        response.getWriter().write(mapper.writeValueAsString(body));
+        response.getWriter().write(ScreeEventJson.toJson(body));
+    }
+
+    private record StopResponse(
+            String captureId,
+            String state,
+            String completeness,
+            CaptureSession.SummaryDto summary
+    ) {}
+
+    private record ErrorResponse(
+            String errorCode,
+            String message,
+            Map<String, Object> details
+    ) {}
+
+    private static final class BodyTooLargeException extends RuntimeException {
+        BodyTooLargeException(String message) {
+            super(message);
+        }
     }
 }

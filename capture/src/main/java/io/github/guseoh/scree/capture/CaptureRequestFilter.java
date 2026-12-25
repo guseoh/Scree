@@ -38,18 +38,13 @@ public final class CaptureRequestFilter extends OncePerRequestFilter {
 
     public CaptureRequestFilter(Supplier<CaptureSession> sessionSupplier, String excludedPrefix) {
         this.sessionSupplier = Objects.requireNonNull(sessionSupplier, "sessionSupplier");
-        if (excludedPrefix == null || excludedPrefix.isBlank()) {
-            this.excludedPrefix = CaptureControlFilter.DEFAULT_BASE_PATH;
-        } else {
-            String trimmed = excludedPrefix.trim();
-            this.excludedPrefix = trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
-        }
+        this.excludedPrefix = CaptureControlFilter.normalizeBasePath(excludedPrefix);
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        return path != null && (path.equals(excludedPrefix) || path.startsWith(excludedPrefix + "/"));
+        String path = CaptureControlFilter.stripContextPath(request);
+        return path.equals(excludedPrefix) || path.startsWith(excludedPrefix + "/");
     }
 
     @Override
@@ -71,21 +66,29 @@ public final class CaptureRequestFilter extends OncePerRequestFilter {
         } finally {
             capture.context.leaveRequest(previous);
             if (call != null) {
-                long end = capture.now();
-                String method = request.getMethod();
-                Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-                String route = pattern instanceof String matched ? matched : null;
-                int status = response.getStatus();
-                capture.record(call, new HttpRequestEvent(
-                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
-                        "HTTP_REQUEST", call.start(), end, end - call.start(),
-                        call.threadId(), call.requestId(), call.transactionId(),
-                        METHODS.contains(method) ? method : "OTHER",
-                        route,
-                        status,
-                        failure == null && status < 400 ? "SUCCESS" : "FAILURE",
-                        CaptureSession.safeError(failure)
-                ), 0);
+                boolean recorded = false;
+                try {
+                    long end = capture.now();
+                    String method = request.getMethod();
+                    Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+                    String route = pattern instanceof String matched ? matched : null;
+                    int status = response.getStatus();
+                    capture.record(call, new HttpRequestEvent(
+                            ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                            "HTTP_REQUEST", call.start(), end, end - call.start(),
+                            call.threadId(), call.requestId(), call.transactionId(),
+                            METHODS.contains(method) ? method : "OTHER",
+                            route,
+                            status,
+                            failure == null && status < 400 ? "SUCCESS" : "FAILURE",
+                            CaptureSession.safeError(failure)
+                    ), 0);
+                    recorded = true;
+                } finally {
+                    if (!recorded) {
+                        capture.cancel(call);
+                    }
+                }
             }
         }
     }

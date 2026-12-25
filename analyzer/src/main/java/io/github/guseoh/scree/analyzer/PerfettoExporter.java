@@ -1,5 +1,6 @@
 package io.github.guseoh.scree.analyzer;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.ConnectionLeaseRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LeaseTimeSliceRecord;
@@ -12,12 +13,14 @@ import java.util.Map;
 
 /** Exports an analyzed capture to Perfetto Trace Event Format JSON as a secondary view. */
 public final class PerfettoExporter {
-    private static final JsonMapper MAPPER = new JsonMapper();
+    private static final JsonMapper MAPPER = JsonMapper.builder()
+            .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_NULL))
+            .build();
 
     private PerfettoExporter() {}
 
     public static String export(AnalyzedCapture capture) {
-        List<Map<String, Object>> traceEvents = new ArrayList<>();
+        List<PerfettoEvent> traceEvents = new ArrayList<>();
         int pid = 1;
         Map<Long, List<LeaseTimeSliceRecord>> slicesByLease = new LinkedHashMap<>();
         for (LeaseTimeSliceRecord slice : capture.timeSlices()) {
@@ -28,34 +31,50 @@ public final class PerfettoExporter {
             String label = lease.routeTemplate() != null
                     ? "Lease#" + lease.leaseId() + " " + lease.routeTemplate()
                     : "Lease#" + lease.leaseId();
-            Map<String, Object> leaseEvent = new LinkedHashMap<>();
-            leaseEvent.put("name", label);
-            leaseEvent.put("cat", "lease");
-            leaseEvent.put("ph", "X");
-            leaseEvent.put("pid", pid);
-            leaseEvent.put("tid", tid);
-            leaseEvent.put("ts", lease.startOffsetNanos() / 1_000.0);
-            leaseEvent.put("dur", lease.durationNanos() / 1_000.0);
-            Map<String, Object> args = new LinkedHashMap<>();
-            args.put("leaseId", lease.leaseId());
-            args.put("status", lease.leaseStatus());
-            args.put("osivExtended", lease.osivExtended());
-            args.put("hasLockWait", lease.hasLockWait());
-            leaseEvent.put("args", args);
-            traceEvents.add(leaseEvent);
+            traceEvents.add(new PerfettoEvent(
+                    label,
+                    "lease",
+                    "X",
+                    pid,
+                    tid,
+                    lease.startOffsetNanos() / 1_000.0,
+                    lease.durationNanos() / 1_000.0,
+                    new PerfettoLeaseArgs(lease.leaseId(), lease.leaseStatus(), lease.osivExtended(), lease.hasLockWait())
+            ));
 
             for (LeaseTimeSliceRecord slice : slicesByLease.getOrDefault(lease.leaseId(), List.of())) {
-                Map<String, Object> sliceEvent = new LinkedHashMap<>();
-                sliceEvent.put("name", slice.attribution().name());
-                sliceEvent.put("cat", "attribution");
-                sliceEvent.put("ph", "X");
-                sliceEvent.put("pid", pid);
-                sliceEvent.put("tid", tid);
-                sliceEvent.put("ts", slice.startOffsetNanos() / 1_000.0);
-                sliceEvent.put("dur", slice.durationNanos() / 1_000.0);
-                traceEvents.add(sliceEvent);
+                traceEvents.add(new PerfettoEvent(
+                        slice.attribution().name(),
+                        "attribution",
+                        "X",
+                        pid,
+                        tid,
+                        slice.startOffsetNanos() / 1_000.0,
+                        slice.durationNanos() / 1_000.0,
+                        null
+                ));
             }
         }
-        return MAPPER.writeValueAsString(Map.of("traceEvents", traceEvents));
+        return MAPPER.writeValueAsString(new PerfettoTrace(traceEvents));
     }
+
+    public record PerfettoTrace(List<PerfettoEvent> traceEvents) {}
+
+    public record PerfettoEvent(
+            String name,
+            String cat,
+            String ph,
+            int pid,
+            long tid,
+            double ts,
+            double dur,
+            PerfettoLeaseArgs args
+    ) {}
+
+    public record PerfettoLeaseArgs(
+            long leaseId,
+            String status,
+            boolean osivExtended,
+            boolean hasLockWait
+    ) {}
 }

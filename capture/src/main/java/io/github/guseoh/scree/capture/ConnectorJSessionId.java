@@ -13,7 +13,7 @@ final class ConnectorJSessionId {
         try {
             long id = connection.unwrap(JdbcConnection.class).getId();
             return id > 0 ? OptionalLong.of(id) : OptionalLong.empty();
-        } catch (SQLException | RuntimeException unavailable) {
+        } catch (SQLException | RuntimeException | LinkageError unavailable) {
             return OptionalLong.empty();
         }
     }

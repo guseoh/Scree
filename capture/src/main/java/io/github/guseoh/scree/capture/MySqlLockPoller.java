@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -38,7 +39,8 @@ public final class MySqlLockPoller implements AutoCloseable {
               wl.LOCK_MODE                       AS lock_mode,
               wl.LOCK_STATUS                     AS lock_status
             FROM performance_schema.data_lock_waits w
-            JOIN performance_schema.data_locks wl ON w.REQUESTING_ENGINE_LOCK_ID = wl.ENGINE_LOCK_ID
+            LEFT JOIN performance_schema.data_locks wl
+              ON w.REQUESTING_ENGINE_LOCK_ID = wl.ENGINE_LOCK_ID AND w.ENGINE = wl.ENGINE
             JOIN performance_schema.threads wt    ON w.REQUESTING_THREAD_ID = wt.THREAD_ID
             JOIN performance_schema.threads bt    ON w.BLOCKING_THREAD_ID = bt.THREAD_ID
             """;
@@ -50,7 +52,8 @@ public final class MySqlLockPoller implements AutoCloseable {
     private final Object connLock = new Object();
 
     private Connection monitorConnection;
-    private Thread pollThread;
+    private volatile Statement activeStatement;
+    private volatile Thread pollThread;
 
     public MySqlLockPoller(CaptureSession capture, MonitorConnectionFactory connectionFactory, int intervalMs) {
         this.capture = Objects.requireNonNull(capture, "capture");
@@ -87,6 +90,7 @@ public final class MySqlLockPoller implements AutoCloseable {
             try {
                 Connection conn = ensureConnection();
                 try (PreparedStatement ps = conn.prepareStatement(LOCK_WAIT_QUERY)) {
+                    activeStatement = ps;
                     ps.setQueryTimeout(Math.max(1, intervalMs / 100 + 1));
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -113,9 +117,12 @@ public final class MySqlLockPoller implements AutoCloseable {
                                     rs.getString("lock_status")
                             ));
                         }
+                    } finally {
+                        activeStatement = null;
                     }
                 }
             } catch (SQLException | RuntimeException ex) {
+                activeStatement = null;
                 failure = ex;
                 closeConnectionQuietly();
             }
@@ -147,6 +154,11 @@ public final class MySqlLockPoller implements AutoCloseable {
         if (monitorConnection == null || monitorConnection.isClosed()) {
             Connection opened = connectionFactory.open();
             try {
+                opened.setAutoCommit(true);
+            } catch (SQLException ignored) {
+                // Some drivers or test stubs may not support setAutoCommit.
+            }
+            try {
                 opened.setReadOnly(true);
             } catch (SQLException ignored) {
                 // Some drivers or test stubs may not support setReadOnly.
@@ -157,28 +169,34 @@ public final class MySqlLockPoller implements AutoCloseable {
     }
 
     private void runLoop() {
-        while (running.get()) {
-            pollOnce();
-            if (!running.get()) {
-                return;
+        try {
+            while (running.get()) {
+                pollOnce();
+                if (!running.get()) {
+                    return;
+                }
+                try {
+                    Thread.sleep(intervalMs);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
-            try {
-                Thread.sleep(intervalMs);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return;
+        } finally {
+            synchronized (connLock) {
+                closeConnectionQuietly();
             }
         }
     }
 
     private void closeConnectionQuietly() {
-        if (monitorConnection != null) {
+        Connection conn = monitorConnection;
+        monitorConnection = null;
+        if (conn != null) {
             try {
-                monitorConnection.close();
-            } catch (SQLException ignored) {
+                conn.close();
+            } catch (SQLException | RuntimeException ignored) {
                 // Best-effort close on monitor connection.
-            } finally {
-                monitorConnection = null;
             }
         }
     }
@@ -186,6 +204,14 @@ public final class MySqlLockPoller implements AutoCloseable {
     @Override
     public void close() {
         running.set(false);
+        Statement stmt = activeStatement;
+        if (stmt != null) {
+            try {
+                stmt.cancel();
+            } catch (SQLException | RuntimeException ignored) {
+                // Best-effort cancellation to unblock in-flight JDBC query.
+            }
+        }
         Thread thread = pollThread;
         if (thread != null) {
             thread.interrupt();
@@ -195,8 +221,11 @@ public final class MySqlLockPoller implements AutoCloseable {
                 Thread.currentThread().interrupt();
             }
         }
-        synchronized (connLock) {
-            closeConnectionQuietly();
+        // Only lock connLock if poll thread has exited; otherwise pollThread cleans up in its finally block.
+        if (thread == null || !thread.isAlive()) {
+            synchronized (connLock) {
+                closeConnectionQuietly();
+            }
         }
     }
 

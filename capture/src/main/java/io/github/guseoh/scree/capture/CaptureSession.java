@@ -8,6 +8,7 @@ import io.github.guseoh.scree.core.event.SqlFingerprintMode;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -17,20 +18,23 @@ import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.regex.Pattern;
 
 /**
  * Owns one bounded capture session and its single background batch-flushing JSONL writer.
- * Hot path avoids global monitors using a packed CAS state word and non-blocking bounded offer.
+ * Hot path avoids global monitors using a packed CAS state word, LongAdder counters, and non-blocking offer.
  */
 public final class CaptureSession implements AutoCloseable {
     private static final long ACCEPTING_BIT = 1L << 63;
+    private static final Pattern SQL_STATE_PATTERN = Pattern.compile("[A-Z0-9]{5}");
+    private static final String SCREE_VERSION = resolveScreeVersion();
 
     private final String captureId;
     private final Instant startedAtUtc = Instant.now();
@@ -42,8 +46,8 @@ public final class CaptureSession implements AutoCloseable {
     private final AtomicLong pollIds = new AtomicLong();
     private final AtomicLong state = new AtomicLong(ACCEPTING_BIT);
     private final AtomicLong publishing = new AtomicLong();
-    private final AtomicLong observed = new AtomicLong();
-    private final AtomicLong dropped = new AtomicLong();
+    private final LongAdder observed = new LongAdder();
+    private final LongAdder dropped = new LongAdder();
     private final AtomicLong openLeases = new AtomicLong();
     private final AtomicLong written = new AtomicLong();
     private final AtomicLong sealedAt = new AtomicLong(-1L);
@@ -52,6 +56,7 @@ public final class CaptureSession implements AutoCloseable {
     private final Thread writerThread;
     final CaptureContext context = new CaptureContext();
 
+    private volatile boolean sealPublished;
     private volatile boolean writerFailed;
     private volatile boolean drainTimedOut;
     private volatile boolean finished;
@@ -65,11 +70,27 @@ public final class CaptureSession implements AutoCloseable {
     }
 
     static CaptureSession open(String captureId, Path eventsPath, CaptureConfig config) throws IOException {
+        Objects.requireNonNull(captureId, "captureId");
+        Objects.requireNonNull(eventsPath, "eventsPath");
+        Objects.requireNonNull(config, "config");
         Path absolute = eventsPath.toAbsolutePath();
-        Files.createDirectories(absolute.getParent());
+        Path parent = absolute.getParent();
+        if (parent == null) {
+            throw new IllegalArgumentException("eventsPath must have a parent directory: " + absolute);
+        }
+        Files.createDirectories(parent);
         Writer writer = Files.newBufferedWriter(absolute, StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-        return new CaptureSession(captureId, absolute, writer, config);
+        try {
+            return new CaptureSession(captureId, absolute, writer, config);
+        } catch (Throwable failure) {
+            try {
+                writer.close();
+            } catch (IOException suppressed) {
+                failure.addSuppressed(suppressed);
+            }
+            throw failure;
+        }
     }
 
     CaptureSession(Writer writer, int capacity, java.time.Duration drainTimeout) {
@@ -81,9 +102,9 @@ public final class CaptureSession implements AutoCloseable {
     }
 
     private CaptureSession(String captureId, Path eventsPath, Writer writer, CaptureConfig config) {
-        this.captureId = captureId;
+        this.captureId = Objects.requireNonNull(captureId, "captureId");
         this.eventsPath = eventsPath;
-        this.config = config;
+        this.config = Objects.requireNonNull(config, "config");
         this.queue = new ArrayBlockingQueue<>(config.capacity());
         CaptureStartEvent start = new CaptureStartEvent(
                 ScreeEvent.SCHEMA_VERSION,
@@ -97,7 +118,7 @@ public final class CaptureSession implements AutoCloseable {
                 config.tags(),
                 startedAtUtc.toString(),
                 Runtime.version().toString(),
-                "0.1.0-SNAPSHOT",
+                SCREE_VERSION,
                 config.poolName(),
                 config.maxPoolSize(),
                 config.sqlFingerprintMode().name(),
@@ -106,6 +127,11 @@ public final class CaptureSession implements AutoCloseable {
                 config.drainTimeout().toMillis()
         );
         writerThread = Thread.ofPlatform().daemon().name("scree-jsonl").start(() -> writeCapture(writer, start));
+    }
+
+    private static String resolveScreeVersion() {
+        String impl = CaptureSession.class.getPackage().getImplementationVersion();
+        return (impl == null || impl.isBlank()) ? "0.1.0-SNAPSHOT" : impl;
     }
 
     public String captureId() {
@@ -128,6 +154,10 @@ public final class CaptureSession implements AutoCloseable {
         return config.sqlFingerprintMode();
     }
 
+    public boolean isAccepting() {
+        return (state.get() & ACCEPTING_BIT) != 0L;
+    }
+
     long id() {
         return ids.incrementAndGet();
     }
@@ -142,17 +172,17 @@ public final class CaptureSession implements AutoCloseable {
 
     /** Enqueues a background observation (e.g., lock polling) without affecting active JDBC in-flight count. */
     void recordBackgroundEvent(ScreeEvent event) {
-        if (event == null || (state.get() & ACCEPTING_BIT) == 0L) {
+        if (event == null || !isAccepting()) {
             return;
         }
         publishing.incrementAndGet();
         try {
-            if ((state.get() & ACCEPTING_BIT) == 0L) {
+            if (!isAccepting()) {
                 return;
             }
-            observed.incrementAndGet();
+            observed.increment();
             if (!queue.offer(event)) {
-                dropped.incrementAndGet();
+                dropped.increment();
             }
         } finally {
             publishing.decrementAndGet();
@@ -193,21 +223,21 @@ public final class CaptureSession implements AutoCloseable {
         if (call == null) {
             return;
         }
-        if ((state.get() & ACCEPTING_BIT) == 0L) {
+        if (!isAccepting()) {
             state.decrementAndGet();
             return;
         }
         publishing.incrementAndGet();
         try {
-            if ((state.get() & ACCEPTING_BIT) == 0L) {
+            if (!isAccepting()) {
                 return;
             }
-            observed.incrementAndGet();
+            observed.increment();
             if (leaseDelta != 0) {
                 openLeases.addAndGet(leaseDelta);
             }
             if (!queue.offer(event)) {
-                dropped.incrementAndGet();
+                dropped.increment();
             }
         } finally {
             publishing.decrementAndGet();
@@ -224,7 +254,7 @@ public final class CaptureSession implements AutoCloseable {
         if (failure instanceof SQLException sql) {
             try {
                 String rawState = sql.getSQLState();
-                if (rawState != null && rawState.matches("[A-Z0-9]{5}")) {
+                if (rawState != null && SQL_STATE_PATTERN.matcher(rawState).matches()) {
                     sqlState = rawState;
                 }
                 vendorCode = sql.getErrorCode();
@@ -236,17 +266,17 @@ public final class CaptureSession implements AutoCloseable {
     }
 
     private void writeCapture(Writer output, CaptureStartEvent start) {
-        ScreeEventJson json = new ScreeEventJson();
         long flushIntervalNanos = config.flushInterval().toNanos();
         int batchSize = config.flushBatchSize();
         List<ScreeEvent> batch = new ArrayList<>(batchSize);
+        long unFlushedCount = 0L;
         try (output) {
-            json.writeLine(output, start);
+            ScreeEventJson.writeLine(output, start);
             output.flush();
             long lastFlush = System.nanoTime();
             while (true) {
-                boolean accepting = (state.get() & ACCEPTING_BIT) != 0L;
-                if (!accepting && publishing.get() == 0L && queue.isEmpty()) {
+                boolean accepting = isAccepting();
+                if (!accepting && sealPublished && publishing.get() == 0L && queue.isEmpty()) {
                     break;
                 }
                 long pollMs = accepting ? Math.min(25L, Math.max(1L, config.flushInterval().toMillis())) : 5L;
@@ -257,22 +287,32 @@ public final class CaptureSession implements AutoCloseable {
                         queue.drainTo(batch, batchSize - 1);
                     }
                     for (ScreeEvent event : batch) {
-                        json.writeLine(output, event);
+                        ScreeEventJson.writeLine(output, event);
+                        unFlushedCount++;
                     }
-                    written.addAndGet(batch.size());
                     boolean reachedBatch = batch.size() >= batchSize;
                     batch.clear();
                     long elapsed = System.nanoTime() - lastFlush;
-                    if (reachedBatch || elapsed >= flushIntervalNanos || (state.get() & ACCEPTING_BIT) == 0L) {
+                    if (reachedBatch || elapsed >= flushIntervalNanos || !isAccepting()) {
                         output.flush();
+                        written.addAndGet(unFlushedCount);
+                        unFlushedCount = 0L;
                         lastFlush = System.nanoTime();
                     }
                 } else if (System.nanoTime() - lastFlush >= flushIntervalNanos) {
                     output.flush();
+                    if (unFlushedCount > 0L) {
+                        written.addAndGet(unFlushedCount);
+                        unFlushedCount = 0L;
+                    }
                     lastFlush = System.nanoTime();
                 }
             }
             output.flush();
+            if (unFlushedCount > 0L) {
+                written.addAndGet(unFlushedCount);
+            }
+            awaitSealPublished();
             Summary summary = summary();
             long stopAt = Math.max(0L, sealedAt.get());
             long endNow = Math.max(stopAt, now());
@@ -294,9 +334,17 @@ public final class CaptureSession implements AutoCloseable {
                     summary.writerFailed(),
                     summary.drainTimedOut()
             );
-            json.writeLine(output, end);
+            ScreeEventJson.writeLine(output, end);
             output.flush();
-            writeMetaQuietly(json, summary, endNow);
+            writeMetaQuietly(summary, endNow);
+        } catch (ClosedByInterruptException interruptedIo) {
+            if (drainTimedOut) {
+                seal();
+            } else {
+                writerFailed = true;
+                seal();
+            }
+            Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException failure) {
             writerFailed = true;
             seal();
@@ -309,38 +357,32 @@ public final class CaptureSession implements AutoCloseable {
         }
     }
 
-    private void writeMetaQuietly(ScreeEventJson json, Summary summary, long durationNanos) {
+    private void awaitSealPublished() {
+        while (!sealPublished && !isAccepting()) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private void writeMetaQuietly(Summary summary, long durationNanos) {
         if (eventsPath == null) {
             return;
         }
         Path metaPath = eventsPath.resolveSibling("meta.json");
         Path tmpPath = eventsPath.resolveSibling("meta.json.tmp");
-        Map<String, Object> meta = new LinkedHashMap<>();
-        meta.put("schemaVersion", ScreeEvent.SCHEMA_VERSION);
-        meta.put("captureId", captureId);
-        meta.put("label", config.label());
-        meta.put("tags", config.tags());
-        meta.put("startedAtUtc", startedAtUtc.toString());
-        meta.put("durationMillis", TimeUnit.NANOSECONDS.toMillis(durationNanos));
-        meta.put("completeness", summary.drained() ? "COMPLETE" : "INCOMPLETE");
-        if (config.poolName() != null) {
-            meta.put("poolName", config.poolName());
-        }
-        if (config.maxPoolSize() != null) {
-            meta.put("maxPoolSize", config.maxPoolSize());
-        }
-        Map<String, Object> counts = new LinkedHashMap<>();
-        counts.put("observedEvents", summary.observed());
-        counts.put("writtenEvents", summary.written());
-        counts.put("droppedEvents", summary.dropped());
-        counts.put("unwrittenEvents", summary.unwritten());
-        counts.put("openLeases", summary.openLeases());
-        counts.put("inFlight", summary.inFlight());
-        counts.put("writerFailed", summary.writerFailed());
-        counts.put("drainTimedOut", summary.drainTimedOut());
-        meta.put("summary", counts);
+        CaptureMeta meta = new CaptureMeta(
+                ScreeEvent.SCHEMA_VERSION,
+                captureId,
+                config.label(),
+                config.tags(),
+                startedAtUtc.toString(),
+                TimeUnit.NANOSECONDS.toMillis(durationNanos),
+                summary.drained() ? "COMPLETE" : "INCOMPLETE",
+                config.poolName(),
+                config.maxPoolSize(),
+                summary.toDto()
+        );
         try {
-            Files.writeString(tmpPath, json.toJson(meta), StandardCharsets.UTF_8,
+            Files.writeString(tmpPath, ScreeEventJson.toJson(meta), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
             try {
                 Files.move(tmpPath, metaPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -348,7 +390,11 @@ public final class CaptureSession implements AutoCloseable {
                 Files.move(tmpPath, metaPath, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException ignored) {
-            writerFailed = true;
+            try {
+                Files.deleteIfExists(tmpPath);
+            } catch (IOException suppressed) {
+                // Best-effort cleanup of temp file.
+            }
         }
     }
 
@@ -362,6 +408,7 @@ public final class CaptureSession implements AutoCloseable {
             if (state.compareAndSet(current, next)) {
                 sealedAt.compareAndSet(-1L, now());
                 sealedInFlight.compareAndSet(-1L, next);
+                sealPublished = true;
                 return;
             }
         }
@@ -374,6 +421,7 @@ public final class CaptureSession implements AutoCloseable {
             if (!writerThread.join(config.drainTimeout())) {
                 drainTimedOut = true;
                 writerThread.interrupt();
+                writerThread.join(250L);
             }
         } catch (InterruptedException interrupted) {
             drainTimedOut = true;
@@ -384,9 +432,9 @@ public final class CaptureSession implements AutoCloseable {
 
     /** Reports failures even when the target cannot persist a CAPTURE_END record. */
     public Summary summary() {
-        long obs = observed.get();
+        long obs = observed.sum();
         long wrt = written.get();
-        long drp = dropped.get();
+        long drp = dropped.sum();
         long recordedInFlight = sealedInFlight.get();
         long activeNow = state.get() & ~ACCEPTING_BIT;
         return new Summary(obs, wrt, drp, Math.max(0L, obs - wrt - drp), openLeases.get(),
@@ -394,6 +442,30 @@ public final class CaptureSession implements AutoCloseable {
     }
 
     record Observation(long start, long threadId, Long requestId, Long transactionId) {}
+
+    public record SummaryDto(
+            long observedEvents,
+            long writtenEvents,
+            long droppedEvents,
+            long unwrittenEvents,
+            long openLeases,
+            long inFlight,
+            boolean writerFailed,
+            boolean drainTimedOut
+    ) {}
+
+    record CaptureMeta(
+            int schemaVersion,
+            String captureId,
+            String label,
+            List<String> tags,
+            String startedAtUtc,
+            long durationMillis,
+            String completeness,
+            String poolName,
+            Integer maxPoolSize,
+            SummaryDto summary
+    ) {}
 
     public record Summary(long observed, long written, long dropped, long unwritten, long openLeases,
                           long inFlight, boolean writerFailed, boolean drainTimedOut, boolean finished) {
@@ -404,6 +476,10 @@ public final class CaptureSession implements AutoCloseable {
         public boolean drained() {
             return dropped == 0 && unwritten == 0 && openLeases == 0 && inFlight == 0
                     && !writerFailed && !drainTimedOut;
+        }
+
+        public SummaryDto toDto() {
+            return new SummaryDto(observed, written, dropped, unwritten, openLeases, inFlight, writerFailed, drainTimedOut);
         }
     }
 }
