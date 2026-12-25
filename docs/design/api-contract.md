@@ -105,10 +105,14 @@
 | Method & Path | 설명 |
 | --- | --- |
 | `GET /api/captures` | SQLite `capture_runs` 기반 캡처 목록 조회 (최신순, `label`/`tag` 필터 지원) |
+| `POST /api/demo/seed` | 1클릭 데모 시나리오(`demo-checkout-before`, `demo-checkout-after`) SQLite WAL 즉시 적재 |
+| `POST /api/captures/import` | 원시 `events.jsonl` 업로드 가져오기(최대 32MB, 선택 쿼리 `?label=...`, `201 Created`, ID 충돌 시 자동 접미사 부여) |
 | `PATCH /api/captures/{captureId}` | 캡처 `label` 또는 `tags` 수정 (SQLite + `meta.json` 갱신) |
 | `DELETE /api/captures/{captureId}` | SQLite 레코드(`ON DELETE CASCADE`) 및 로컬 캡처 디렉터리 삭제 |
 | `POST /api/captures/{captureId}/reindex` | `events.jsonl` 원본에서 SQLite 인덱스 재구축 |
 | `GET /api/captures/{captureId}/export/perfetto` | 보조 기능: Perfetto Trace Event Format JSON 다운로드 |
+| `GET /api/captures/{captureId}/export/markdown` | 단일 캡처 GitHub-Flavored Markdown 분석 리포트(`.md`) 다운로드 |
+| `GET /api/compare/export/markdown?base=...&target=...` | Before-After 정량 비교 Markdown 리포트(`.md`) 다운로드 |
 
 ### 2.3 Overview 분석 · `GET /api/captures/{captureId}/overview`
 
@@ -139,7 +143,8 @@
   },
   "attributionBreakdown": [
     { "category": "JDBC_EXECUTE", "totalNanos": 41200000000, "ratio": 0.54 },
-    { "category": "NON_JDBC_RESIDUAL", "totalNanos": 22100000000, "ratio": 0.29 },
+    { "category": "EXTERNAL_IO_OBSERVED", "totalNanos": 15200000000, "ratio": 0.20 },
+    { "category": "NON_JDBC_RESIDUAL", "totalNanos": 6900000000, "ratio": 0.09 },
     { "category": "JDBC_COMMIT_ROLLBACK", "totalNanos": 9100000000, "ratio": 0.12 },
     { "category": "JDBC_OTHER", "totalNanos": 3800000000, "ratio": 0.05 },
     { "category": "UNKNOWN", "totalNanos": 0, "ratio": 0.0 }
@@ -163,7 +168,8 @@
 **Query Parameters**
 - `fromNanos`, `toNanos` (선택: SQLite 시간창 인덱스 조회)
 - `route` (선택: 특정 라우트 필터)
-- `onlyContended` (선택: 락 관측 또는 긴 대기/점유 Lease만)
+- `pool` (선택: 멀티 DataSource 캡처 시 특정 커넥션 풀 이름 필터)
+- `onlyContended` (선택: 락 관측 또는 긴 대기/점유/OSIV Lease만)
 - `limit` (기본 `2000`, 최대 `10000`)
 
 **Response**
@@ -172,6 +178,7 @@
   "captureDurationNanos": 30042000000,
   "window": { "fromNanos": 0, "toNanos": 30042000000 },
   "truncated": false,
+  "availablePools": ["pool-primary", "pool-replica"],
   "lanes": [
     {
       "slotIndex": 0,
@@ -184,8 +191,10 @@
           "startOffsetNanos": 1245000000,
           "endOffsetNanos": 1590000000,
           "route": "POST /api/orders/checkout",
+          "poolName": "pool-primary",
           "requestId": 88,
           "transactionId": 91,
+          "txEndOffsetNanos": 1588000000,
           "leaseStatus": "CLOSED",
           "osivExtended": false,
           "hasLockWait": true,
@@ -218,11 +227,10 @@
 ### 2.5 단일 Lease 상세 드릴다운 · `GET /api/captures/{captureId}/leases/{leaseId}`
 
 반환 내용:
-- Lease 기본 메타(`mysqlConnectionId`, `acquiredRequestId`, `acquiredTransactionId`, `leaseStatus`, `osivExtended`, `hasOverlappingEvents`)
-- 획득 시도 정보(`acquireWaitNanos`)
-- 연결된 HTTP 요청 및 트랜잭션 경계 타임스탬프 목록(`BEFORE_BEGIN`..`AFTER_COMMIT`)
-- 배타적 시간 분해(`slices[]`) 및 합계 검증 결과
-- 해당 Lease 내 전체 `operations[]`(`jdbcMethod`, `sqlFingerprint`, `sqlTemplate`, `start/end/duration`, `outcome`, `error?`)
+- Lease 기본 메타(`mysqlConnectionId`, `mysqlSessionStatus`, `acquiredRequestId`, `acquiredTransactionId`, `routeTemplate`, `leaseStatus`, `osivExtended`, `hasLockWait`, `hasOverlappingEvents`, `callSite` — 50ms 이상 슬로우 Lease 시 `Class.method(File.java:line)`)
+- 획득 시도 정보(`acquireWaitNanos`) 및 트랜잭션 요약(`transaction`: `managerType`, `outcome`, `start/end/durationNanos`)
+- 배타적 시간 분해(`slices[]`) 및 합계 불변식 검증 결과(`slicesSumNanos`, `slicesExactMatch`)
+- 해당 Lease 내 전체 `operations[]`(JDBC 호출 + 상관분석된 `EXTERNAL_IO` 외부 HTTP 호출 포함: `category`, `jdbcMethod`, `sqlFingerprint`, `sqlTemplate`, `start/end/duration`, `outcome`, `error?`)
 - 연결된 락 관측 근거(`lockWaitEdges[]`, Blocker/Waiter 역할 및 `mappingStatus`)
 
 ### 2.6 락 경합 분석 · `GET /api/captures/{captureId}/locks`
@@ -254,7 +262,9 @@
       "firstObservedNanos": 1280000000,
       "lastObservedNanos": 1680000000
     }
-  ]
+  ],
+  "rootBlockerNodeIds": ["lease:95"],
+  "deadlockCycles": []
 }
 ```
 
@@ -293,7 +303,10 @@
     "p95AcquireWaitMs": { "base": 482.1, "target": 14.3, "delta": -467.8, "deltaRatio": -0.97 },
     "p95LeaseDurationMs": { "base": 318.7, "target": 52.4, "delta": -266.3, "deltaRatio": -0.836 },
     "failedAcquireAttempts": { "base": 18, "target": 0, "delta": -18 },
-    "lockWaitObservations": { "base": 142, "target": 12, "delta": -130 }
+    "lockWaitObservations": { "base": 142, "target": 12, "delta": -130 },
+    "totalLeases": { "base": 1247, "target": 1240, "delta": -7 },
+    "nPlusOneSuspectedLeases": { "base": 310, "target": 0, "delta": -310 },
+    "osivExtendedLeases": { "base": 42, "target": 0, "delta": -42 }
   },
   "attributionDiff": [
     { "category": "JDBC_EXECUTE", "baseRatio": 0.54, "targetRatio": 0.48, "baseTotalMs": 41200.0, "targetTotalMs": 9800.0 }
@@ -437,9 +450,23 @@
 
 | HTTP Status | 주요 `errorCode` |
 | --- | --- |
-| `400` | `INVALID_QUERY_PARAM`, `INVALID_CAPTURE_CONFIG` |
-| `403` | `LOCALHOST_ONLY`, `CONTROL_DISABLED_IN_PROD` |
+| `400` | `INVALID_QUERY_PARAM`, `INVALID_CAPTURE_CONFIG`, `INVALID_CAPTURE_FILE` |
+| `403` | `LOCALHOST_ONLY`, `CONTROL_DISABLED_IN_PROD`, `FORBIDDEN_ORIGIN` |
 | `404` | `CAPTURE_NOT_FOUND`, `LEASE_NOT_FOUND` |
 | `409` | `CAPTURE_ALREADY_RUNNING`, `NO_ACTIVE_CAPTURE` |
+| `413` | `PAYLOAD_TOO_LARGE` |
 | `502` | `TARGET_APP_UNREACHABLE` |
 | `500` | `CAPTURE_PARSE_FAILED`, `STORAGE_ERROR` |
+
+---
+
+## 5. 독립 실행 CLI 계약 (`ScreeServerMain`)
+
+`./gradlew :server:installDist`로 패키징되는 `scree` CLI는 웹 서버 외에도 오프라인 분석·비교·CI 게이트 서브커맨드를 제공한다.
+
+| 명령 | 설명 | 종료 코드 |
+| --- | --- | --- |
+| `scree [serve] [--host] [--port] [--home] [--target] [--ui-dir]` | 로컬 웹 서버 및 WebSocket 허브 기동 (기본 `127.0.0.1:19420`) | `0` (정상 종료) / `2` (인자 오류) |
+| `scree analyze <events.jsonl> [--format text\|json\|md] [--output <file>]` | 단일 `events.jsonl` 오프라인 분석 및 리포트 출력 | `0` / `2` |
+| `scree compare <base.jsonl> <target.jsonl> [--format text\|json\|md] [--output <file>]` | 두 `events.jsonl`의 Before-After 정량 비교 | `0` / `2` |
+| `scree check <events.jsonl> [--max-p95-wait-ms N] [--max-p95-hold-ms N] [--max-failed-acquires N] [--max-n-plus-one N] [--max-osiv N] [--max-lock-waits N] [--require-complete] [--format text\|json]` | CI 회귀 게이트 평가 | `0` (통과) / `1` (임계치 위반) / `2` (인자 오류) |

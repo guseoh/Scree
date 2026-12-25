@@ -85,7 +85,7 @@ erDiagram
 
   PHYSICAL_SESSION {
     string captureId PK,FK
-    long mysqlConnectionId PK
+    long mysqlConnectionId PK "MySQL PROCESSLIST_ID 또는 PostgreSQL backend PID"
     int slotIndex "UI 타임라인 정렬용 슬롯 번호"
     int leaseCount
     long totalLeaseNanos
@@ -114,12 +114,15 @@ erDiagram
     string mysqlSessionStatus "AVAILABLE | UNAVAILABLE"
     long acquiredRequestId FK "nullable"
     long acquiredTransactionId FK "nullable"
+    string routeTemplate "nullable"
     string leaseStatus "CLOSED | OPEN_AT_CAPTURE_END | CLOSE_FAILED"
     boolean hasOverlappingEvents
     boolean osivExtended "AFTER_COMMIT 이후 활동 또는 잔류 감지"
+    boolean hasLockWait
     long startOffsetNanos
     long endOffsetNanos
     long durationNanos
+    string callSite "nullable (50ms 이상 슬로우 Lease StackWalker)"
   }
 
   SQL_FINGERPRINT {
@@ -140,7 +143,9 @@ erDiagram
     long requestId FK "nullable (호출 시점 관측)"
     long transactionId FK "nullable (호출 시점 관측)"
     string sqlFingerprint FK "nullable"
-    string category "JDBC_EXECUTE | JDBC_COMMIT | JDBC_ROLLBACK | JDBC_OTHER | LEASE_RELEASE"
+    string sqlTemplate "nullable (EXTERNAL_IO 시 대상 host/path 저장)"
+    string sqlKind "nullable"
+    string category "JDBC_EXECUTE | JDBC_COMMIT | JDBC_ROLLBACK | JDBC_OTHER | EXTERNAL_IO | LEASE_RELEASE"
     string jdbcMethod
     string rollbackScope "TRANSACTION | SAVEPOINT | null"
     string outcome "SUCCESS | FAILURE"
@@ -154,7 +159,7 @@ erDiagram
     string captureId PK,FK
     long leaseId PK,FK
     int sliceOrder PK
-    string attribution "JDBC_EXECUTE | JDBC_COMMIT_ROLLBACK | JDBC_OTHER | NON_JDBC_RESIDUAL | UNKNOWN"
+    string attribution "JDBC_EXECUTE | JDBC_COMMIT_ROLLBACK | JDBC_OTHER | EXTERNAL_IO_OBSERVED | NON_JDBC_RESIDUAL | UNKNOWN"
     long sourceEventId "nullable (잔여/미상 구간은 null)"
     long startOffsetNanos
     long endOffsetNanos
@@ -194,8 +199,9 @@ erDiagram
 1. **1 Physical Session : N Connection Leases**: 커넥션 풀에서 물리 커넥션은 재사용되므로, 하나의 `PHYSICAL_SESSION(mysqlConnectionId)`은 시간축 위에서 서로 겹치지 않는 여러 `CONNECTION_LEASE`를 호스팅한다.
 2. **Acquire Attempt ↔ Connection Lease (1 : 0..1)**: 커넥션 획득 타임아웃 등 실패 시에는 `ACQUIRE_ATTEMPT`만 존재하고 `CONNECTION_LEASE`는 생성되지 않는다.
 3. **소유권 vs 호출 컨텍스트**: `CONNECTION_LEASE`는 획득 시점의 `acquiredRequestId`/`acquiredTransactionId`를 보존하고, 개별 `JDBC_OPERATION`은 실제 실행 시점의 컨텍스트(`requestId`/`transactionId`)를 별도로 기록한다. 이 차이로 OSIV(트랜잭션 종료 후 커넥션 유지 및 추가 쿼리)나 컨텍스트 누수를 식별한다.
-4. **Lease ↔ Lock Wait Edge (독립 근거 매핑)**: 락 대기는 MySQL 물리 세션(`waiterConnId`, `blockerConnId`) 기준으로 관측되며, 분석기가 시간 구간 교차 검사로 `waiterLeaseId`/`blockerLeaseId`를 연결한다. 매핑 실패·중복은 `UNMATCHED`/`AMBIGUOUS`로 명시한다.
-5. **Capture Run ↔ Ingest Checkpoint (1 : 1)**: 실시간 Tail 재개 및 서버 재시작 시 중복 적재 없는 멱등 복구를 보장한다.
+4. **Lease ↔ Lock Wait Edge (독립 근거 매핑)**: 락 대기는 DB 물리 세션(`waiterConnId`, `blockerConnId` — MySQL `PROCESSLIST_ID` 또는 PostgreSQL `backend PID`) 기준으로 관측되며, 분석기가 시간 구간 교차 검사로 `waiterLeaseId`/`blockerLeaseId`를 연결한다. 매핑 실패·중복은 `UNMATCHED`/`AMBIGUOUS`로 명시하며, 방향 그래프 분석으로 **Root Blocker**와 **데드락 순환(Deadlock Cycle)**을 산출한다.
+5. **멀티 DataSource (Primary / Read Replica)**: `ACQUIRE_ATTEMPT.poolName`에 개별 풀 이름(예: `pool-primary`, `pool-replica`)이 보존되므로 타임라인 조회 시 `JOIN acquire_attempts`로 풀별 필터링과 가용 풀 목록(`availablePools`)을 즉시 제공한다.
+6. **Capture Run ↔ Ingest Checkpoint (1 : 1)**: 실시간 Tail 재개 및 서버 재시작 시 중복 적재 없는 멱등 복구를 보장한다.
 
 ---
 
@@ -223,7 +229,9 @@ erDiagram
 
 ---
 
-## 3. 물리 SQLite WAL 스키마 (DDL 초안) 및 인덱스 설계
+## 3. 물리 SQLite WAL 스키마 (`SqliteSchema.java`) 및 인덱스 설계
+
+> 기존 사용자의 `~/.scree/scree.db` 하위 호환을 위해 `SqliteSchema.ensureColumnExists(...)`가 기동 시 `PRAGMA table_info(...)`를 확인하고 신규 컬럼(`connection_leases.call_site` 등)을 멱등하게 `ALTER TABLE ADD COLUMN`으로 마이그레이션한다.
 
 ```sql
 -- 1. 캡처 실행 메타
@@ -335,6 +343,7 @@ CREATE TABLE IF NOT EXISTS connection_leases (
   start_offset_nanos      INTEGER NOT NULL,
   end_offset_nanos        INTEGER NOT NULL,
   duration_nanos          INTEGER NOT NULL,
+  call_site               TEXT, -- 50ms 이상 슬로우 Lease의 StackWalker 호출 위치
   PRIMARY KEY (capture_id, lease_id)
 );
 
@@ -352,7 +361,7 @@ CREATE TABLE IF NOT EXISTS sql_fingerprints (
   PRIMARY KEY (capture_id, sql_fingerprint)
 );
 
--- 9. 개별 JDBC 작업
+-- 9. 개별 JDBC / 외부 HTTP I/O 작업
 CREATE TABLE IF NOT EXISTS jdbc_operations (
   capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
   event_id           INTEGER NOT NULL,
@@ -360,7 +369,9 @@ CREATE TABLE IF NOT EXISTS jdbc_operations (
   request_id         INTEGER,
   transaction_id     INTEGER,
   sql_fingerprint    TEXT,
-  category           TEXT NOT NULL, -- JDBC_EXECUTE | JDBC_COMMIT | JDBC_ROLLBACK | JDBC_OTHER | LEASE_RELEASE
+  sql_template       TEXT,
+  sql_kind           TEXT,
+  category           TEXT NOT NULL, -- JDBC_EXECUTE | JDBC_COMMIT | JDBC_ROLLBACK | JDBC_OTHER | EXTERNAL_IO | LEASE_RELEASE
   jdbc_method        TEXT NOT NULL,
   rollback_scope     TEXT,
   outcome            TEXT NOT NULL,
@@ -378,7 +389,7 @@ CREATE TABLE IF NOT EXISTS lease_time_slices (
   capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
   lease_id           INTEGER NOT NULL,
   slice_order        INTEGER NOT NULL,
-  attribution        TEXT NOT NULL, -- JDBC_EXECUTE | JDBC_COMMIT_ROLLBACK | JDBC_OTHER | NON_JDBC_RESIDUAL | UNKNOWN
+  attribution        TEXT NOT NULL, -- JDBC_EXECUTE | JDBC_COMMIT_ROLLBACK | JDBC_OTHER | EXTERNAL_IO_OBSERVED | NON_JDBC_RESIDUAL | UNKNOWN
   source_event_id    INTEGER,
   start_offset_nanos INTEGER NOT NULL,
   end_offset_nanos   INTEGER NOT NULL,
@@ -435,6 +446,7 @@ CREATE TABLE IF NOT EXISTS lock_wait_edges (
 | SQL 핫스팟 및 N+1 탐색 (`/sql-hotspots`) | `idx_jdbc_ops_fingerprint (capture_id, sql_fingerprint)` | 특정 쿼리의 실행 목록·샘플 Lease 역추적 |
 | 락 경합 그래프 및 Lease 연결 (`/locks`) | `idx_lock_edges_poll (capture_id, poll_id)`<br>`idx_lock_edges_waiter (capture_id, waiter_lease_id)`<br>`idx_lock_edges_blocker (capture_id, blocker_lease_id)` | 폴링 회차별 집계 및 Lease 기준 Blocker/Waiter 양방향 조회 |
 | 라우트 필터링 | `idx_leases_route (capture_id, route_template, start_offset_nanos)` | 특정 API 엔드포인트만 필터링한 타임라인 |
+| 타임라인 시간창 슬라이스 조회 | `idx_slices_capture_time (capture_id, start_offset_nanos, end_offset_nanos)` | 타임라인 줌 범위 내 `lease_time_slices` 고속 범위 스캔 |
 
 ---
 
@@ -469,9 +481,10 @@ CREATE TABLE IF NOT EXISTS lock_wait_edges (
 | `JDBC_COMMIT` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | 명시적 commit |
 | `JDBC_ROLLBACK` | `poolName`, `leaseId`, `jdbcMethod`, `rollbackScope`(`TRANSACTION`/`SAVEPOINT`), `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | 명시적 rollback |
 | `JDBC_OTHER` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | `prepareStatement`, `setAutoCommit` 등 |
-| `LEASE_RELEASE` | `poolName`, `leaseId`, `jdbcMethod`(`close`), `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | 최초 성공 close만 반납 완료 |
-| `LOCK_POLL_SAMPLE` | `pollId`, `waitRowCount`, `outcome`, `error?` | **v2 추가**: 폴링 성공·소요·공백 근거 |
-| `LOCK_WAIT_OBSERVED` | `pollId`, `waiterConnId`, `blockerConnId`, `waiterThreadId`, `blockerThreadId`, `waiterTrxId`, `blockerTrxId`, `lockSchema`, `lockTable`, `lockIndex?`, `lockType`, `lockMode`, `lockStatus` | **v2 추가**: Performance Schema 관측 행 |
+| `LEASE_RELEASE` | `poolName`, `leaseId`, `jdbcMethod`(`close`), `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?`, `callSite?` | 최초 성공 close만 반납 완료 · 50ms 이상 슬로우 Lease 시 `callSite` 기록 |
+| `EXTERNAL_IO` | `ioType`(`HTTP`), `httpMethod`, `targetHost`, `targetPath`, `httpStatus?`, `outcome`, `error?` | `RestTemplate`/`RestClient` 외부 HTTP 호출 관측(쿼리·헤더·바디 제외) |
+| `LOCK_POLL_SAMPLE` | `pollId`, `waitRowCount`, `outcome`, `error?` | **v2 추가**: MySQL/PostgreSQL 폴링 성공·소요·공백 근거 |
+| `LOCK_WAIT_OBSERVED` | `pollId`, `waiterConnId`, `blockerConnId`, `waiterThreadId`, `blockerThreadId`, `waiterTrxId`, `blockerTrxId`, `lockSchema`, `lockTable`, `lockIndex?`, `lockType`, `lockMode`, `lockStatus` | **v2 추가**: MySQL Performance Schema 또는 PostgreSQL `pg_locks` 관측 행 |
 | `CAPTURE_END` | `status`(`COMPLETE`/`INCOMPLETE`), `observed`, `written`, `dropped`, `unwritten`, `openLeases`, `inFlight`, `writerFailed`, `drainTimedOut` | 파일 마지막 레코드 |
 
 ### 안전한 오류 객체 (`error`)

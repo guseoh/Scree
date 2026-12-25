@@ -13,6 +13,7 @@
 | **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST + WebSocket Live Tick(250~500ms) + `scree-ui`(React/TS/Vite) 6개 화면(Live Capture Control, Overview, Canvas 2D Pool Timeline, Lock Graph, SQL Hotspots, Before-After Compare) + Perfetto 보조 export | 신규 (Realtime + Web UI) | 실제 MySQL 부하 중 Start → 라이브 스트리밍 → Stop → 전체 탐색·Compare E2E 검증 | `phase-04-realtime-streaming-and-ui.md` |
 | **Phase 5 · Spring Boot Starter & JPA/OSIV** | `scree-spring-boot-starter`(`DataSource` 자동 래핑 `BeanPostProcessor`, `JpaTransactionManager`/Hibernate flush + OSIV 검증) | 신규 (Starter + JPA) | 도메인 코드 무변경 자동 부착, OSIV on/off 및 지연 로딩 구간이 타임라인·잔여 시간에 정확히 표시됨을 검증 | `phase-05-spring-starter-and-osiv.md` |
 | **Phase 6 · 공학 실험 · 벤치마크 · 실전 적용** | 외부 I/O, 핫 로우 락, N+1 vs Fetch Join(Before-After), OSIV, 풀 크기 및 Scree 자체 오버헤드 실험 + PawCycle 적용 | 신규 (Experiments + Integration) | 환경·버전·기준선·오차를 기록한 재현 실험, 참고 도구 비교, PawCycle 실제 부착 Before-After 리포트 완성 | `phase-06-experiments-and-benchmark.md` |
+| **Post-MVP 고도화 (Track A~D · 완료)** | **A**: 외부 HTTP I/O(`EXTERNAL_IO_OBSERVED`)·Call-Site(`StackWalker`)·Root Blocker/데드락 · **B**: CLI `analyze`/`compare`/`check` CI 게이트·Markdown·JSONL 임포트 · **C**: PostgreSQL(`pg_locks`)·멀티 DataSource · **D**: 타임라인 미니맵·단축키·100k 스케일·JMH 1.37 | 확장 트랙 (PR #19~#24) | 전 트랙 단위·통합·스케일·JMH 및 Linux/Windows CI 통과 후 `main` 반영 완료 | [README.md](../../README.md) |
 
 ## 단계별 설명 글과 기술 블로그 연계
 

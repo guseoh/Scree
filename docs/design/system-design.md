@@ -8,27 +8,37 @@
 
 Scree는 부하 테스트 대상 JVM의 간섭을 최소화하기 위해 **수집(Target JVM)**과 **실시간 적재·저장·분석·브로드캐스트(`scree-server`)**, 그리고 **웹 대시보드(`scree-ui`)**를 물리적으로 분리한다.
 
-> **절대 원칙**: Target JVM은 SQLite DB에 직접 쓰지 않으며, 브라우저 WebSocket도 직접 관리하지 않는다. 측정 대상 MySQL 역시 프로파일러 저장소로 절대 사용하지 않는다.
+> **절대 원칙**: Target JVM은 SQLite DB에 직접 쓰지 않으며, 브라우저 WebSocket도 직접 관리하지 않는다. 측정 대상 MySQL/PostgreSQL 역시 프로파일러 저장소로 절대 사용하지 않는다.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/architecture/scree-architecture-dark.png">
+    <img src="../../assets/architecture/scree-architecture.png" width="100%" alt="Scree System Architecture">
+  </picture>
+</p>
 
 ```mermaid
 flowchart LR
   subgraph TargetJVM["Target Spring Boot JVM (Local / Isolated)"]
-    Starter["scree-spring-boot-starter (AutoConfig + DataSource BPP)"]
+    Starter["scree-spring-boot-starter (AutoConfig + DataSource/HTTP BPP)"]
     Filter["CaptureRequestFilter (Servlet Filter)"]
     TxL["CaptureTransactionListener (JDBC / JPA Tx)"]
-    IDS["InstrumentedDataSource & JdbcLease Proxy"]
+    HttpInt["CaptureHttpClientInterceptor (RestTemplate / RestClient)"]
+    IDS["InstrumentedDataSource & JdbcLease + CallSiteResolver"]
     Norm["SqlNormalizer (Fingerprint + Masking)"]
     Ctrl["CaptureController (AtomicReference Session)"]
-    Poller["MySqlLockPoller (Dedicated Monitor Conn)"]
+    Poller["LockPoller SPI (MySQL perf_schema | PostgreSQL pg_locks)"]
     Buf["Bounded Event Queue & Batch Flush JSONL Writer"]
     CtrlAPI["Local Control Endpoint (127.0.0.1 only)"]
 
     Starter --> Filter
     Starter --> TxL
+    Starter --> HttpInt
     Starter --> IDS
     Starter --> CtrlAPI
     Filter --> Ctrl
     TxL --> Ctrl
+    HttpInt --> Ctrl
     IDS --> Norm
     IDS --> Ctrl
     CtrlAPI --> Ctrl
@@ -36,9 +46,9 @@ flowchart LR
     Ctrl --> Buf
   end
 
-  subgraph DB["MySQL 8.4 (Target DB)"]
-    AppDB["Application Schema (InnoDB)"]
-    PS["Performance Schema (data_locks, data_lock_waits, threads)"]
+  subgraph DB["Observed Databases (MySQL 8.4 | PostgreSQL)"]
+    AppDB["Application Schema (Primary / Read Replica)"]
+    PS["Lock Views (performance_schema | pg_locks + pg_blocking_pids)"]
   end
 
   subgraph FS["Local Filesystem (~/.scree)"]
@@ -259,21 +269,24 @@ PRAGMA temp_store = MEMORY;         -- 정렬/집계 임시 테이블 메모리 
 
 ---
 
-## 6. JPA / Hibernate + OSIV & Spring Boot Starter 설계
+## 6. JPA / Hibernate + OSIV, 멀티 DataSource & 외부 HTTP I/O (`scree-spring-boot-starter`)
 
 `scree-spring-boot-starter`는 대상 앱의 도메인 코드 수정 없이 다음 컴포넌트를 자동 구성한다.
 
-1. **`DataSource` 자동 래핑 (`BeanPostProcessor`)**
-   - `HikariDataSource` 빈이 초기화 완료된 직후(`postProcessAfterInitialization`) `InstrumentedDataSource`로 감싼다.
+1. **단일/멀티 `DataSource` 자동 래핑 (`ScreeDataSourceBeanPostProcessor` + `ScreePoolRegistry`)**
+   - Primary + Read Replica 등 여러 `HikariDataSource` 빈이 초기화 완료된 직후 각 풀 고유의 `poolName`을 등록하고 `InstrumentedDataSource`로 감싼다.
    - `LazyConnectionDataSourceProxy`가 존재하는 경우, 프록시 **아래**(실제 `HikariDataSource` 바로 위)에 위치하도록 타입 검사 후 래핑해 지연 획득 경계를 정확히 보존한다.
-2. **트랜잭션 리스너 자동 연결**
-   - `AbstractPlatformTransactionManager`(즉 `JdbcTransactionManager`와 `JpaTransactionManager` 모두 포함) 빈을 감지해 `CaptureTransactionListener`를 등록한다.
-   - 중첩 트랜잭션(`REQUIRES_NEW`) 처리: `CaptureContext` 스택에서 중첩 트랜잭션이 종료(`afterCommit`/`afterRollback`)되어 pop될 때, 상위 트랜잭션의 원래 `TransactionExecution` 참조가 일치하고 `TransactionSynchronizationManager.isActualTransactionActive()`가 유지되면 모호 플래그를 전파하지 않고 복구 가능 여부를 검증한다(단, 검증되지 않은 일시중단/재개 경계는 보수적으로 `ambiguous` 유지).
-3. **OSIV(Open Session In View) 관측 보장**
+   - `DbSessionIdResolver`는 MySQL Connector/J(`JdbcConnection.getId()`)와 PostgreSQL(`PGConnection.getBackendPID()`, 선택적 리플렉션)을 무왕복 0-RTT로 조회한다.
+   - `JdbcLease`는 점유 시간이 `50ms` 이상인 슬로우 Lease 반납 시에만 `CallSiteResolver`(`StackWalker`)로 첫 애플리케이션 프레임(`Class.method(File.java:line)`)을 추출해 빠른 Lease에 0ns 오버헤드를 유지한다.
+2. **외부 HTTP I/O 자동 인터셉터 (`CaptureHttpClientInterceptor`)**
+   - `RestTemplate`과 `RestClient.Builder` 빈에 자동 부착되며, `IDLE` 시 단일 volatile 체크로 즉시 통과한다.
+   - `CAPTURING` 시 쿼리 문자열·헤더·바디를 제거한 `host` + `path`만 `EXTERNAL_IO` 이벤트로 기록한다.
+3. **트랜잭션 리스너 & DB 락 폴러 자동 선택**
+   - `AbstractPlatformTransactionManager`(`JdbcTransactionManager` + `JpaTransactionManager`)에 `CaptureTransactionListener`를 자동 등록한다.
+   - `ScreeAutoConfiguration`은 JDBC URL(`jdbc:mysql:` / `jdbc:postgresql:`)을 자동 감지해 `MySqlLockPoller` 또는 `PostgresLockPoller`를 선택한다.
+4. **OSIV(Open Session In View) 관측 보장**
    - Scree는 대상 앱의 `spring.jpa.open-in-view` 설정을 절대 변경하지 않는다.
-   - OSIV가 켜져 있을 때 `@Transactional` 종료(`AFTER_COMMIT`) 이후에도 커넥션이 `close()`되지 않고 HTTP 응답 직전까지 점유되는 패턴은:
-     - `AFTER_COMMIT` ~ `LEASE_RELEASE` 사이의 `NON_JDBC_RESIDUAL` 구간, 또는
-     - `transactionId == null` 상태에서 동일 `leaseId`로 실행되는 지연 로딩 `JDBC_EXECUTE`로 명확히 관측된다.
+   - OSIV가 켜져 있을 때 `@Transactional` 종료(`AFTER_COMMIT`) 이후에도 커넥션이 `close()`되지 않고 HTTP 응답 직전까지 점유되는 패턴은 `AFTER_COMMIT` ~ `LEASE_RELEASE` 사이의 `NON_JDBC_RESIDUAL` 구간 또는 `transactionId == null` 상태의 지연 로딩 `JDBC_EXECUTE`로 명확히 관측된다.
 
 ---
 
@@ -285,7 +298,7 @@ PRAGMA temp_store = MEMORY;         -- 정렬/집계 임시 테이블 메모리 
 
 $$\sum_{k} \text{duration}(S_k) = L_{\text{end}} - L_{\text{start}}$$
 
-1. **구간 수집**: 해당 `leaseId`에 속하는 모든 자식 작업 이벤트(`JDBC_EXECUTE`, `JDBC_COMMIT`, `JDBC_ROLLBACK`, `JDBC_OTHER`, `LEASE_RELEASE`)를 `[L_start, L_end)` 범위로 클리핑한다.
+1. **구간 수집**: 해당 `leaseId`에 속하는 모든 자식 작업 이벤트(`JDBC_EXECUTE`, `JDBC_COMMIT`, `JDBC_ROLLBACK`, `JDBC_OTHER`, `LEASE_RELEASE`)와 동일 요청/스레드 컨텍스트에서 `[L_start, L_end)`와 겹치는 `EXTERNAL_IO` 이벤트를 `[L_start, L_end)` 범위로 클리핑한다. `EXTERNAL_IO`는 `EXTERNAL_IO_OBSERVED` 카테고리로 배타 귀속된다.
 2. **구간 정규화 및 겹침 처리**:
    - 시작 시각 기준 정렬 후 스위프 라인(Sweep Line)으로 인접/겹침 구간을 검사한다.
    - 정상적인 동기 단일 스레드 JDBC 호출에서는 구간이 겹치지 않는다. 만약 래퍼 재진입이나 비정상 시계/이벤트 이상으로 겹침이 발견되면 중복 합산하지 않고 해당 겹침 구간을 `UNKNOWN`으로 분리하고 경고 플래그(`OVERLAPPING_EVENTS`)를 남긴다.
@@ -314,10 +327,11 @@ $$\sum_{k} \text{duration}(S_k) = L_{\text{end}} - L_{\text{start}}$$
 - 동일 `requestId` 또는 동일 `leaseId` 내에서 같은 `sqlFingerprint`가 **임계 횟수 이상(기본 `>= 5회`)** 반복 실행된 경우 N+1 의심 후보로 플래그한다.
 - 후보별로 `repeatCount`, `totalExecNanos`, `shareOfLeaseTime`, `affectedRoutes`, `sampleLeaseIds`를 집계해 우선순위를 정렬한다.
 
-### 7.3 MySQL 락 관측 및 상관관계 매핑
+### 7.3 MySQL / PostgreSQL 락 관측, Root Blocker & 데드락 탐지
 
-#### 폴링 쿼리 (별도 읽기 전용 모니터링 연결)
-`MySqlLockPoller`는 설정된 간격(기본 `50ms`, 허용 범위 `20ms ~ 500ms`)으로 다음을 조회한다.
+#### 폴링 쿼리 (별도 읽기 전용 모니터링 연결 · `LockPoller` SPI)
+- **MySQL (`MySqlLockPoller`)**: 설정된 간격(기본 `50ms`, 허용 범위 `20ms ~ 500ms`)으로 `performance_schema.data_lock_waits` / `data_locks` / `threads`를 조회한다.
+- **PostgreSQL (`PostgresLockPoller`)**: `pg_stat_activity`, `pg_blocking_pids(w.pid)`, `pg_locks`, `pg_class`, `pg_namespace`를 조회해 동일한 `LOCK_POLL_SAMPLE` / `LOCK_WAIT_OBSERVED` 스키마(`backend PID`를 세션 ID로 사용)로 기록한다.
 
 ```sql
 SELECT
@@ -349,11 +363,12 @@ JOIN performance_schema.threads bt    ON w.BLOCKING_THREAD_ID = bt.THREAD_ID
   - `|M| > 1` (매우 짧은 Lease가 폴링 창 안에 여러 번 재사용됨) → `mappingStatus = AMBIGUOUS` (후보 `leaseId` 목록 보존)
   - `|M| == 0` (외부 세션 또는 Scree 계측 밖 연결) → `mappingStatus = UNMATCHED` (물리 `mysqlConnectionId`만 보존)
 - **비차감 원칙**: 매핑된 락 대기 관측은 Lease/SQL에 독립 근거로 첨부하며, `JDBC_EXECUTE` 시간에서 추정 락 대기 시간을 빼지 않는다.
+- **Root Blocker & 데드락 순환 탐지 (`LockCorrelationEngine.buildView`)**:
+  - **Root Blocker**: 다른 세션을 대기하지 않으면서(`out-degree == 0`) 하나 이상의 Waiter를 차단하고 있는 최상위 Blocker 노드를 `rootBlockerNodeIds`로 산출한다.
+  - **데드락 순환**: `Waiter → Blocker` 방향 그래프에서 정규화 DFS로 순환 경로를 탐지해 `deadlockCycles`에 반환한다.
 
-### 7.4 Before-After 비교 엔진 (`CompareEngine`)
+### 7.4 Before-After 비교, Markdown 리포트 & CI 게이트
 
-두 캡처(`baseCaptureId` vs `targetCaptureId`)를 비교할 때 단순 평균이 아니라 다음 지표를 나란히 계산한다.
-- **전역 KPI Δ**: 총 요청 수, 총 Lease 수, 획득 대기(P50/P95/P99), 점유 시간(P50/P95/P99), 실패 획득 수, 락 관측 건수, 데이터 완전성 경고.
-- **원인 비중 Δ**: `JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `NON_JDBC_RESIDUAL`, `UNKNOWN`의 전체 시간 및 비율 변화.
-- **라우트별 Δ**: 동일 `httpMethod + route` 기준으로 요청당 평균 Lease 수, 평균 쿼리 수, P95 점유 시간 변화.
-- **SQL Fingerprint Δ**: 동일 `sqlFingerprint` 기준으로 호출 횟수, 총 소요 시간, N+1 발생 여부 변화(신규 등장/소멸 패턴 포함).
+- **`CompareEngine`**: 전역 KPI Δ(P95 획득 대기·점유, 실패, 락, 총 Lease, N+1, OSIV), 배타적 원인 비중 Δ, 라우트별 Δ, SQL Fingerprint Δ(`IMPROVED`, `REGRESSED`, `REMOVED_IN_TARGET`, `NEW_IN_TARGET`, `UNCHANGED`)를 산출한다.
+- **`MarkdownReportExporter`**: 단일 캡처 및 Before-After 비교 결과를 GitHub PR 코멘트용 Markdown 표로 생성한다.
+- **`CiGateEvaluator`**: `scree check` CLI가 `maxP95AcquireWaitMs`, `maxP95LeaseDurationMs`, `maxFailedAcquires`, `maxNPlusOneLeases`, `maxOsivLeases`, `maxLockWaits`, `requireComplete` 임계치를 평가해 위반 시 exit code `1`을 반환한다.
