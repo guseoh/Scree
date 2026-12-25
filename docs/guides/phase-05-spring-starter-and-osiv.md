@@ -223,6 +223,15 @@ private static void registerSuspensionSynchronization(CaptureSession session, Tr
    - **증상**: OSIV OFF 테스트에서 `assertFalse(lease1.osivExtended())`는 통과했으나, 첫 쿼리 자체의 콜드 워밍업 시간(159.9ms)이 고정 `45ms` 상한을 초과해 실패했다.
    - **해결**: 고정 `leaseDuration < 45ms` 대신 **구조적 불변식(`req.endOffsetNanos() - lease.endOffsetNanos() >= 40ms`)**으로 교체해, 쿼리 자체 소요 시간과 무관하게 50ms 컨트롤러 지연 **이전에** 커넥션이 반납되었음을 증명했다.
 
+4. **`SpringApplicationBuilder.properties()` 우선순위 함정 (MySQL CI 실측)**
+   - **증상**: `ubuntu-latest` MySQL 8.4.9 통합 테스트에서 `osiv-lazy`는 `LazyInitializationException`(500), `requires-new`는 `maximum-pool-size=1` 데드락 타임아웃(500ms)으로 실패했다.
+   - **원인**: `SpringApplicationBuilder.properties(...)`는 `defaultProperties`(최하위 우선순위)에 등록되기 때문에 `src/main/resources/application.properties`의 `spring.jpa.open-in-view=false`, `spring.datasource.hikari.maximum-pool-size=1`을 덮어쓰지 못했다.
+   - **해결**: 테스트 헬퍼가 `--spring.jpa.open-in-view=...`, `--spring.datasource.hikari.maximum-pool-size=...`를 CLI 인자(`CommandLinePropertySource`, 최상위 우선순위)로 전달하도록 수정해 MySQL 8.4.9 통합 테스트 10건 전체가 통과했다.
+
+5. **기존 `SqliteCaptureStoreTest` 동시 읽기 타이밍 경합 제거**
+   - **증상**: Linux CI에서 `reader` 스레드가 `writer`의 첫 배치 커밋보다 먼저 5회 루프를 돌면 `findCheckpoint("live").isPresent()`가 거짓으로 떨어졌다.
+   - **해결**: 루프 내 경합 단언을 제거하고 `writerFuture.get()` 이후 최종 체크포인트 값을 결정론적으로 검증하도록 정리했다.
+
 ---
 
 ## 6. 기술 블로그 추천 주제 & 글 구성 초안

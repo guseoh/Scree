@@ -39,4 +39,10 @@
 3. **Hibernate 7.4.1.Final 콜드 워밍업 지연**: 첫 요청의 쿼리 자체가 ~160ms 소요되어 고정 `45ms` 상한 단언이 실패했다. `osivExtended == false` 확인과 함께 `req.endOffsetNanos() - lease.endOffsetNanos() >= 40ms` 구조적 불변식으로 교체해, 50ms 컨트롤러 지연 이전에 커넥션이 실제로 반납되었음을 증명했다.
 
 ### 원격 CI
-- PR 생성 후 CI 결과(`ubuntu-latest` MySQL 8.4.9 통합 포함 + `windows-latest`)를 이곳에 기록한다.
+- **GitHub Actions CI (HEAD `ecc4ad5`)**:
+  - [CI Run 51745707749](https://github.com/guseoh/Scree/actions/runs/51745707749) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51745707749/job/159966759165): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/통합 48건 + 실제 MySQL 8.4.9 `:testbed:integrationTest` **10건** (OSIV ON/OFF, Hibernate 7.4 dirty-check flush, N+1, `REQUIRES_NEW` 포함) 통과 (2m 8s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51745707749/job/159966759765): Node 22 UI `npm ci`·`typecheck`·`vitest`·`vite build` + 전체 Gradle 빌드 + Java 단위/통합 48건 통과 (2m 16s)
+- **CI에서 발견해 수정한 추가 사항 2건**:
+  1. `SqliteCaptureStoreTest.java:148`: 동시 리더 루프가 라이터의 첫 배치 커밋보다 앞서 실행되면 실패하는 타이밍 경합 단언 제거(`f73d02f`).
+  2. `TestbedMysqlTest.startDynamicAppWithOsiv()`: `SpringApplicationBuilder.properties(...)`가 가장 낮은 우선순위(`defaultProperties`)로 적용되어 `application.properties`의 `open-in-view=false`, `maximum-pool-size=1`이 오버라이드되지 않던 문제(`LazyInitializationException` 및 단일 풀 `REQUIRES_NEW` 500ms 타임아웃)를 `--` CLI 인자 전달로 수정(`ecc4ad5`).
