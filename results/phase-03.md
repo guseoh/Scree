@@ -26,7 +26,11 @@
 - `:server:test` — **4건 통과** (`SqliteCaptureStoreTest` `findLocks()` 노드/엣지/`EXTERNAL_SESSION` + `findLeaseDetail` 락 엣지 검증 포함)
 - `:core:test` — **5건 통과**
 - `:testbed:compileIntegrationTestJava` — **통과** (MySQL 8.4.9 락 경합 통합 테스트 3건 컴파일 확인)
-- 로컬 Docker 미기동으로 실제 MySQL 8.4.9 통합 테스트는 PR GitHub Actions Linux CI에서 검증하며, 결과 URL은 통과 후 아래에 기록한다.
+- **GitHub Actions CI (HEAD `33bc77c`)**:
+  - [CI Run 51693464335](https://github.com/guseoh/Scree/actions/runs/51693464335) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51693464335/job/159797300963): 전체 빌드, 단위 28건, 실제 MySQL 8.4.9 통합 테스트 **8건** 통과 (InnoDB 락 경합 `MATCHED`/`MATCHED`, 외부 세션 `UNMATCHED`, 폴러 권한 오류 격리 포함, 1m 32s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51693464335/job/159797300615): 전체 빌드 및 단위 28건 통과 (1m 13s)
+- 로컬 Docker 미기동으로 실제 MySQL 8.4.9 통합 테스트는 로컬에서 `NOT_RUN`이며 위 Linux CI에서 실측 검증했다.
 
 ## 한계 및 후속 과제
 - 폴링 방식 특성상 폴링 간격(`20~500ms`, 기본 `50ms`)보다 훨씬 짧은 순간 락 대기는 관측되지 않을 수 있으며, `POLL_GAP`으로 공백 구간을 그대로 노출한다.
