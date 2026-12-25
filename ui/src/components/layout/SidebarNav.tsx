@@ -16,29 +16,34 @@ export function SidebarNav({
   activeCaptureId?: string;
   captureCount?: number;
 }) {
-  const { t } = useI18n();
+  const { locale } = useI18n();
   const cap = activeCaptureId ? encodeURIComponent(activeCaptureId) : '';
   const hasCap = Boolean(activeCaptureId);
 
+  const labels =
+    locale === 'ko'
+      ? { capture: '캡처', overview: '개요', timeline: '타임라인', locks: '락 경합', sql: 'SQL', compare: '비교' }
+      : { capture: 'Captures', overview: 'Overview', timeline: 'Timeline', locks: 'Locks', sql: 'SQL', compare: 'Compare' };
+
   return (
     <nav className="sidebar" aria-label="Primary navigation">
-      <div className="nav-section-label">{t.navSectionMonitor}</div>
       <NavLink to="/captures" end className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
         <span className="nav-item-main">
-          <Radio size={15} />
-          <span>{t.navCapture}</span>
+          <Radio size={14} />
+          <span>{labels.capture}</span>
         </span>
         {captureCount > 0 && <span className="nav-pill mono-num">{captureCount}</span>}
       </NavLink>
 
-      <div className="nav-section-label">{t.navSectionAnalyze}</div>
+      <div className="nav-divider" />
+
       <NavLink
         to={hasCap ? `/captures/${cap}/overview` : '/overview'}
         className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
         <span className="nav-item-main">
-          <BarChart3 size={15} />
-          <span>{t.navOverview}</span>
+          <BarChart3 size={14} />
+          <span>{labels.overview}</span>
         </span>
       </NavLink>
       <NavLink
@@ -46,8 +51,8 @@ export function SidebarNav({
         className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
         <span className="nav-item-main">
-          <Clock size={15} />
-          <span>{t.navTimeline}</span>
+          <Clock size={14} />
+          <span>{labels.timeline}</span>
         </span>
       </NavLink>
       <NavLink
@@ -55,8 +60,8 @@ export function SidebarNav({
         className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
         <span className="nav-item-main">
-          <Lock size={15} />
-          <span>{t.navLocks}</span>
+          <Lock size={14} />
+          <span>{labels.locks}</span>
         </span>
       </NavLink>
       <NavLink
@@ -64,16 +69,17 @@ export function SidebarNav({
         className={({ isActive }) => `nav-item${isActive ? ' active' : ''}${hasCap ? '' : ' muted'}`}
       >
         <span className="nav-item-main">
-          <Database size={15} />
-          <span>{t.navSql}</span>
+          <Database size={14} />
+          <span>{labels.sql}</span>
         </span>
       </NavLink>
 
-      <div className="nav-section-label">{t.navSectionDiff}</div>
+      <div className="nav-divider" />
+
       <NavLink to="/compare" className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
         <span className="nav-item-main">
-          <GitCompare size={15} />
-          <span>{t.navCompare}</span>
+          <GitCompare size={14} />
+          <span>{labels.compare}</span>
         </span>
       </NavLink>
     </nav>

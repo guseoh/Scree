@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Copy, ExternalLink, Sparkles } from 'lucide-react';
+import { ExternalLink, Play, Settings2, Sparkles, Square } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, type StartCapturePayload } from '../api/client';
 import { useCaptures, useTargetStatus } from '../api/queries';
@@ -14,11 +14,6 @@ import { TimelineCanvas } from '../components/timeline/TimelineCanvas';
 import { useI18n } from '../i18n';
 import type { CaptureSummary } from '../types/scree';
 import type { LiveStreamResult } from '../ws/useLiveCaptureStream';
-
-const SPRING_SETUP_SNIPPET = `# application-scree.properties (로컬/격리 부하 테스트용)
-scree.control.enabled=true
-scree.captures.dir=\${user.home}/.scree/captures
-scree.lock-polling.enabled=true`;
 
 export function CaptureControlPage({
   activeCaptureId,
@@ -35,20 +30,21 @@ export function CaptureControlPage({
   seedingDemo: boolean;
   liveStream: LiveStreamResult;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { notify } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const targetQuery = useTargetStatus(2000);
   const [labelFilter, setLabelFilter] = useState('');
   const [tagFilter, setTagFilter] = useState('');
-  const [showSnippet, setShowSnippet] = useState(false);
+  const [openPanel, setOpenPanel] = useState<'none' | 'connection' | 'launcher'>('none');
   const capturesQuery = useCaptures(labelFilter.trim() || undefined, tagFilter.trim() || undefined);
 
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
 
   const target = targetQuery.data;
+  const connected = Boolean(target?.connected);
   const isCapturing = target?.status?.state === 'CAPTURING';
   const liveCapId = target?.status?.currentCapture?.captureId;
 
@@ -70,6 +66,7 @@ export function CaptureControlPage({
     mutationFn: (payload: StartCapturePayload) => api.startCapture(payload),
     onSuccess: (res) => {
       setError(null);
+      setOpenPanel('none');
       onSelectCapture(res.captureId);
       notify(t.toastCaptureStarted(res.captureId), 'ok');
       void queryClient.invalidateQueries({ queryKey: ['target-status'] });
@@ -147,37 +144,27 @@ export function CaptureControlPage({
     });
   };
 
-  const copySetupSnippet = async () => {
+  const copySnippet = async (snippet: string) => {
     try {
-      await navigator.clipboard.writeText(SPRING_SETUP_SNIPPET);
-      notify(t.toastCopied, 'ok');
+      await navigator.clipboard.writeText(snippet);
     } catch {
-      notify(t.toastCopied, 'info');
+      // ignore
     }
+    notify(t.toastCopied, 'ok');
   };
 
   const liveWindowEnd = Math.max(liveStream.maxOffsetNanos, 10_000_000_000);
   const liveWindowStart = Math.max(0, liveWindowEnd - 15_000_000_000);
   const captures: CaptureSummary[] = capturesQuery.data ?? [];
-  const showOnboarding = captures.length === 0 && !isCapturing;
 
   return (
     <>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{t.capturePageTitle}</h1>
-          <p className="page-subtitle">{t.capturePageSubtitle}</p>
-        </div>
+        <h1 className="page-title">{locale === 'ko' ? '캡처' : 'Captures'}</h1>
         <div className="toolbar">
-          {!showOnboarding && (
-            <button className="btn btn-sm" onClick={onSeedDemo} disabled={seedingDemo}>
-              <Sparkles size={13} />
-              {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
-            </button>
-          )}
           {compareIds.length === 2 && (
             <button
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               onClick={() =>
                 navigate(
                   `/compare?base=${encodeURIComponent(compareIds[0])}&target=${encodeURIComponent(compareIds[1])}`,
@@ -187,74 +174,80 @@ export function CaptureControlPage({
               {t.compareSelectedBtn(2)}
             </button>
           )}
+          {captures.length > 0 && (
+            <button className="btn btn-sm" onClick={onSeedDemo} disabled={seedingDemo}>
+              <Sparkles size={12} />
+              {locale === 'ko' ? '샘플 불러오기' : 'Load Demo'}
+            </button>
+          )}
         </div>
       </div>
 
       <ErrorBanner error={error} />
 
-      {showOnboarding && (
-        <section className="card-hero" aria-label={t.onboardingBadge}>
-          <div className="hero-header">
-            <div>
-              <span className="badge badge-ok">{t.onboardingBadge}</span>
-              <h2 className="hero-title">{t.onboardingTitle}</h2>
-              <p className="hero-desc">{t.onboardingDesc}</p>
-            </div>
-            <div className="toolbar">
-              <button className="btn btn-primary" onClick={onSeedDemo} disabled={seedingDemo}>
-                <Sparkles size={14} />
-                {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
-              </button>
-              <button className="btn" onClick={() => setShowSnippet((v) => !v)}>
-                {showSnippet ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                {showSnippet ? t.hideSetupSnippet : t.showSetupSnippet}
-              </button>
-            </div>
-          </div>
+      <div className="control-bar">
+        <div className="toolbar" style={{ gap: 10 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <span
+              className="dot"
+              style={{ background: connected ? 'var(--status-live)' : 'var(--text-muted)' }}
+            />
+            {connected
+              ? t.connectedWith(target?.status?.appName ?? 'spring-boot-app')
+              : t.targetDisconnected}
+          </span>
+          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            {target?.controlBaseUrl ?? 'http://127.0.0.1:8080/internal/scree'}
+          </span>
+        </div>
 
-          <div className="step-grid">
-            <div className="step-box">
-              <div className="step-box-title">{t.step1Title}</div>
-              <div className="step-box-desc">{t.step1Desc}</div>
-            </div>
-            <div className="step-box">
-              <div className="step-box-title">{t.step2Title}</div>
-              <div className="step-box-desc">{t.step2Desc}</div>
-            </div>
-            <div className="step-box">
-              <div className="step-box-title">{t.step3Title}</div>
-              <div className="step-box-desc">{t.step3Desc}</div>
-            </div>
-          </div>
+        <div className="toolbar">
+          <button
+            className="btn btn-sm"
+            onClick={() => setOpenPanel((p) => (p === 'connection' ? 'none' : 'connection'))}
+          >
+            <Settings2 size={12} />
+            {locale === 'ko' ? '연결 설정' : 'Connection'}
+          </button>
 
-          {showSnippet && (
-            <div className="code-snippet-wrap">
-              <div className="code-snippet-head">
-                <span className="mono">application-scree.properties</span>
-                <button className="btn btn-sm" onClick={() => void copySetupSnippet()}>
-                  <Copy size={12} /> {t.copySnippet}
-                </button>
-              </div>
-              <pre className="code-snippet">{SPRING_SETUP_SNIPPET}</pre>
-            </div>
+          {isCapturing ? (
+            <button
+              className="btn btn-danger btn-sm"
+              onClick={() => stopMutation.mutate()}
+              disabled={stopMutation.isPending}
+            >
+              <Square size={11} /> {t.stopAndAnalyzeBtn}
+            </button>
+          ) : (
+            <button
+              className={`btn btn-sm ${connected ? 'btn-primary' : ''}`}
+              onClick={() => setOpenPanel((p) => (p === 'launcher' ? 'none' : 'launcher'))}
+            >
+              <Play size={11} /> {locale === 'ko' ? '새 캡처' : 'New Capture'}
+            </button>
           )}
-        </section>
+        </div>
+      </div>
+
+      {openPanel === 'connection' && (
+        <TargetConfigCard
+          target={target}
+          saving={updateTargetMutation.isPending}
+          onSave={(url) => updateTargetMutation.mutate(url)}
+          onCopySnippet={(s) => void copySnippet(s)}
+        />
       )}
 
-      <TargetConfigCard
-        target={target}
-        saving={updateTargetMutation.isPending}
-        onSave={(url) => updateTargetMutation.mutate(url)}
-      />
-
-      <CaptureLauncherCard
-        connected={Boolean(target?.connected)}
-        isCapturing={isCapturing}
-        starting={startMutation.isPending}
-        stopping={stopMutation.isPending}
-        onStart={(payload) => startMutation.mutate(payload)}
-        onStop={() => stopMutation.mutate()}
-      />
+      {openPanel === 'launcher' && (
+        <CaptureLauncherCard
+          connected={connected}
+          isCapturing={isCapturing}
+          starting={startMutation.isPending}
+          stopping={stopMutation.isPending}
+          onStart={(payload) => startMutation.mutate(payload)}
+          onStop={() => stopMutation.mutate()}
+        />
+      )}
 
       {isCapturing && liveCapId && (
         <>
@@ -296,6 +289,7 @@ export function CaptureControlPage({
         onReindex={(captureId) => reindexMutation.mutate(captureId)}
         onDelete={(captureId) => deleteMutation.mutate(captureId)}
         onSeedDemo={onSeedDemo}
+        onOpenConnectionSetup={() => setOpenPanel('connection')}
         seedingDemo={seedingDemo}
         savingId={patchMutation.isPending ? patchMutation.variables?.id : undefined}
         reindexingId={reindexMutation.isPending ? reindexMutation.variables : undefined}

@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useOverview } from '../api/queries';
 import { AttributionBar, CompletenessBadge, ErrorBanner } from '../components/common/CommonBadges';
@@ -6,7 +6,7 @@ import { categoryColor, formatMs, formatNanosAsMs, formatPercent } from '../comp
 import { useI18n } from '../i18n';
 
 export function OverviewPage() {
-  const { t, catLabel } = useI18n();
+  const { locale, t, catLabel } = useI18n();
   const { id } = useParams();
   const navigate = useNavigate();
   const query = useOverview(id);
@@ -25,53 +25,74 @@ export function OverviewPage() {
   const residualEntry = o.attributionBreakdown.find((b) => b.category === 'NON_JDBC_RESIDUAL');
   const residualRatio = residualEntry?.ratio ?? 0;
 
-  const insights: Array<{ tone: 'error' | 'warn' | 'ok'; text: string; actionPath?: string; actionLabel?: string }> = [];
+  const anomalies: Array<{ tone: 'error' | 'warn'; label: string; path: string }> = [];
   if (o.kpis.lockWaitObservations > 0) {
-    insights.push({
+    anomalies.push({
       tone: 'error',
-      text: t.insightLock(o.kpis.lockWaitObservations),
-      actionPath: `/captures/${cap}/locks`,
-      actionLabel: t.navLocks,
+      label:
+        locale === 'ko'
+          ? `락 대기 ${o.kpis.lockWaitObservations}건`
+          : `${o.kpis.lockWaitObservations} lock waits`,
+      path: `/captures/${cap}/locks`,
     });
   }
   if (o.kpis.nPlusOneSuspectedLeases > 0) {
-    insights.push({
+    anomalies.push({
       tone: 'warn',
-      text: t.insightNPlusOne(o.kpis.nPlusOneSuspectedLeases),
-      actionPath: `/captures/${cap}/sql`,
-      actionLabel: t.navSql,
+      label:
+        locale === 'ko'
+          ? `N+1 의심 ${o.kpis.nPlusOneSuspectedLeases}건`
+          : `${o.kpis.nPlusOneSuspectedLeases} N+1 leases`,
+      path: `/captures/${cap}/sql`,
     });
   }
   if (o.kpis.osivExtendedLeases > 0) {
-    insights.push({
+    anomalies.push({
       tone: 'warn',
-      text: t.insightOsiv(o.kpis.osivExtendedLeases),
-      actionPath: `/captures/${cap}/timeline?onlyContended=true`,
-      actionLabel: t.navTimeline,
+      label:
+        locale === 'ko'
+          ? `OSIV 연장 ${o.kpis.osivExtendedLeases}건`
+          : `${o.kpis.osivExtendedLeases} OSIV leases`,
+      path: `/captures/${cap}/timeline?onlyContended=true`,
     });
   }
   if (residualRatio >= 0.25) {
-    insights.push({
+    anomalies.push({
       tone: 'warn',
-      text: t.insightResidual(formatPercent(residualRatio)),
-      actionPath: `/captures/${cap}/timeline`,
-      actionLabel: t.navTimeline,
+      label:
+        locale === 'ko'
+          ? `비-JDBC 잔여 ${formatPercent(residualRatio)}`
+          : `Non-JDBC residual ${formatPercent(residualRatio)}`,
+      path: `/captures/${cap}/timeline`,
     });
   }
-  if (insights.length === 0) {
-    insights.push({ tone: 'ok', text: t.insightHealthy });
-  }
+
+  const totalSignals =
+    o.kpis.lockWaitObservations + o.kpis.nPlusOneSuspectedLeases + o.kpis.osivExtendedLeases;
+  const nonZeroBreakdown = o.attributionBreakdown.filter((b) => b.totalNanos > 0);
+  const displayBreakdown = nonZeroBreakdown.length > 0 ? nonZeroBreakdown : o.attributionBreakdown;
 
   return (
     <>
       <div className="page-header">
         <div>
           <h1 className="page-title">{o.label}</h1>
-          <p className="page-subtitle">
-            <span className="mono">{o.captureId}</span> · {t.overviewSubtitle}
-          </p>
+          <div className="page-meta mono">
+            <span>{o.captureId}</span>
+            {o.pool.poolName && <span>· {o.pool.poolName}</span>}
+            <span>· {t.kpiLeasesUnit(o.kpis.totalLeases)}</span>
+            <span>· {t.kpiPhysicalOnly(o.pool.observedPhysicalSessions)}</span>
+          </div>
         </div>
-        <CompletenessBadge status={o.status} completeness={o.completeness} />
+        <div className="toolbar">
+          {anomalies.length === 0 && (
+            <span className="badge badge-ok">
+              <CheckCircle2 size={11} />
+              {locale === 'ko' ? '병목 징후 없음' : 'Healthy'}
+            </span>
+          )}
+          <CompletenessBadge status={o.status} completeness={o.completeness} />
+        </div>
       </div>
 
       {(o.completeness !== 'COMPLETE' || o.warnings.length > 0) && (
@@ -83,16 +104,35 @@ export function OverviewPage() {
         </div>
       )}
 
-      <div className="grid-kpis">
+      {anomalies.length > 0 && (
+        <div className="anomaly-strip">
+          {anomalies.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className={`anomaly-chip ${item.tone}`}
+              onClick={() => navigate(item.path)}
+            >
+              <AlertTriangle
+                size={13}
+                style={{ color: item.tone === 'error' ? 'var(--status-error)' : 'var(--status-warn)' }}
+              />
+              <span>{item.label}</span>
+              <ArrowUpRight size={12} style={{ color: 'var(--text-muted)' }} />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="grid-kpis-4">
         <div className="kpi-card">
           <span className="kpi-label">{t.kpiPeakPool}</span>
           <span className="kpi-value">
             {o.pool.peakActiveLeases} / {o.pool.maxPoolSize ?? '?'}
           </span>
           <span className="kpi-sub">
-            {satRatio !== null
-              ? t.kpiSaturated(satRatio, o.pool.observedPhysicalSessions)
-              : t.kpiPhysicalOnly(o.pool.observedPhysicalSessions)}
+            {satRatio !== null ? `${satRatio}%` : '—'} · {o.pool.observedPhysicalSessions}{' '}
+            {locale === 'ko' ? '세션' : 'sessions'}
           </span>
         </div>
 
@@ -112,8 +152,7 @@ export function OverviewPage() {
           <span className="kpi-label">{t.kpiLeaseDuration}</span>
           <span className="kpi-value">{formatMs(o.kpis.leaseDurationMs.p95)}</span>
           <span className="kpi-sub">
-            P50 {o.kpis.leaseDurationMs.p50.toFixed(1)} · P99 {o.kpis.leaseDurationMs.p99.toFixed(1)} ·{' '}
-            {t.kpiLeasesUnit(o.kpis.totalLeases)}
+            P50 {o.kpis.leaseDurationMs.p50.toFixed(1)} · P99 {o.kpis.leaseDurationMs.p99.toFixed(1)}
           </span>
         </div>
 
@@ -121,83 +160,42 @@ export function OverviewPage() {
           className="kpi-card clickable"
           role="button"
           tabIndex={0}
-          onClick={() => navigate(`/captures/${cap}/locks`)}
+          onClick={() =>
+            navigate(
+              o.kpis.lockWaitObservations > 0 ? `/captures/${cap}/locks` : `/captures/${cap}/sql`,
+            )
+          }
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              navigate(`/captures/${cap}/locks`);
+              navigate(
+                o.kpis.lockWaitObservations > 0 ? `/captures/${cap}/locks` : `/captures/${cap}/sql`,
+              );
             }
           }}
         >
-          <span className="kpi-label">{t.kpiLockWaits}</span>
+          <span className="kpi-label">{locale === 'ko' ? '감지된 병목 (락 · N+1 · OSIV)' : 'Signals (Lock · N+1 · OSIV)'}</span>
           <span
             className="kpi-value"
-            style={{ color: o.kpis.lockWaitObservations > 0 ? 'var(--cat-lock)' : undefined }}
+            style={{ color: totalSignals > 0 ? 'var(--cat-lock)' : 'var(--status-ok)' }}
           >
-            {o.kpis.lockWaitObservations}
+            {o.kpis.lockWaitObservations} · {o.kpis.nPlusOneSuspectedLeases} · {o.kpis.osivExtendedLeases}
           </span>
-          <span className="kpi-sub" style={{ color: 'var(--accent-primary)' }}>
-            {t.kpiOpenLocks}
+          <span className="kpi-sub">
+            {totalSignals > 0
+              ? locale === 'ko'
+                ? '클릭하여 상세 보기 →'
+                : 'Inspect details →'
+              : locale === 'ko'
+                ? '정상'
+                : 'Clean'}
           </span>
-        </div>
-
-        <div
-          className="kpi-card clickable"
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate(`/captures/${cap}/sql`)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              navigate(`/captures/${cap}/sql`);
-            }
-          }}
-        >
-          <span className="kpi-label">{t.kpiNPlusOneOsiv}</span>
-          <span className="kpi-value">
-            {o.kpis.nPlusOneSuspectedLeases} / {o.kpis.osivExtendedLeases}
-          </span>
-          <span className="kpi-sub" style={{ color: 'var(--accent-primary)' }}>
-            {t.kpiOpenSql}
-          </span>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-title">{t.insightTitle}</div>
-        <div className="insight-list">
-          {insights.map((ins, idx) => (
-            <div key={idx} className={`insight-item ${ins.tone}`}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {ins.tone === 'ok' ? (
-                  <CheckCircle2 size={15} style={{ color: 'var(--status-ok)', flexShrink: 0 }} />
-                ) : (
-                  <AlertTriangle
-                    size={15}
-                    style={{
-                      color: ins.tone === 'error' ? 'var(--status-error)' : 'var(--status-warn)',
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
-                <span>{ins.text}</span>
-              </span>
-              {ins.actionPath && ins.actionLabel && (
-                <button className="btn btn-sm" onClick={() => navigate(ins.actionPath!)}>
-                  {ins.actionLabel} <ArrowRight size={12} />
-                </button>
-              )}
-            </div>
-          ))}
         </div>
       </div>
 
       <div className="card">
         <div className="card-title">
           <span>{t.attributionTitle}</span>
-          <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-muted)' }}>
-            {t.attributionNote}
-          </span>
         </div>
 
         <AttributionBar
@@ -206,37 +204,26 @@ export function OverviewPage() {
             ratio: b.ratio,
             detailText: formatNanosAsMs(b.totalNanos),
           }))}
-          height={28}
+          height={22}
           ariaLabel={t.attributionTitle}
         />
 
-        <div className="table-wrap" style={{ marginTop: 12 }}>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>{t.colCategory}</th>
-                <th>{t.colTotalTime}</th>
-                <th>{t.colShare}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {o.attributionBreakdown.map((b) => (
-                <tr key={b.category}>
-                  <td>
-                    <span className="badge badge-muted">
-                      <span
-                        className="dot"
-                        style={{ background: categoryColor(b.category), borderRadius: 2 }}
-                      />
-                      {catLabel(b.category)}
-                    </span>
-                  </td>
-                  <td className="mono-num">{formatNanosAsMs(b.totalNanos)}</td>
-                  <td className="mono-num">{formatPercent(b.ratio)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="attr-legend">
+          {displayBreakdown.map((b) => (
+            <span key={b.category} className="attr-legend-item">
+              <span
+                className="dot"
+                style={{ background: categoryColor(b.category), borderRadius: 2 }}
+              />
+              <span>{catLabel(b.category)}</span>
+              <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
+                {formatPercent(b.ratio)}
+              </strong>
+              <span className="mono-num" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                ({formatNanosAsMs(b.totalNanos)})
+              </span>
+            </span>
+          ))}
         </div>
       </div>
 
