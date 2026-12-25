@@ -26,25 +26,24 @@ Spring 앱에 Starter 부착 → 로컬 웹 UI(scree serve) 실행 → 부하 �
 ## 범위 (확대 MVP 포함)
 
 ### 포함 범위
-- **대상 런타임**: 동기 Servlet Spring Boot, 일반 JDBC 및 Spring 트랜잭션(`JdbcTransactionManager`, `JpaTransactionManager` + Hibernate/OSIV), HikariCP, MySQL 8.4. 단일 애플리케이션과 한 개의 주요 DataSource에서 단기 윈도우 캡처를 수행한다.
+- **대상 런타임**: 동기 Servlet Spring Boot, 일반 JDBC 및 Spring 트랜잭션(`JdbcTransactionManager`, `JpaTransactionManager` + Hibernate/OSIV), HikariCP(단일 및 Primary/Replica 멀티 DataSource), MySQL 8.4 및 PostgreSQL, `RestTemplate`/`RestClient` 외부 HTTP 호출.
 - **사용 환경**: 로컬 또는 격리된 부하 테스트 환경. 대상 애플리케이션의 트랜잭션 정책과 OSIV 설정을 변경하지 않고 보존한다.
 - **실시간 스트리밍 & 로컬 저장소 (`scree-server`)**:
   - **2단계 실시간 스트리밍**: `events.jsonl` 실시간 Tail → `scree-server` 집계·배칭(250~500ms) → WebSocket `LIVE_TICK` 푸시.
-  - **내장 SQLite (WAL 모드)**: `scree-server`가 단독 소유하는 `~/.scree/scree.db`로 대용량 캡처·다회 이력·시간창 줌 조회를 고속 처리(대상 JVM은 직접 DB에 쓰지 않으며, 저장 계층은 Repository 인터페이스로 추상화).
-- **로컬 독립 실행형 웹 UI (`scree-server` + `scree-ui`)**:
-  - **캡처 제어 (Start/Stop + Live Mode)**: 대상 앱 재시작 없이 로컬 제어 엔드포인트를 통해 피크 구간 단기 캡처 및 실시간 KPI/라이브 타임라인/알림 모니터링.
-  - **Overview 대시보드**: 풀 포화도, P50/P95/P99 획득 대기·점유 시간, 배타적 원인별 시간 비중, 데이터 완전성 상태.
-  - **전용 커넥션 풀 타임라인**: 물리 세션/슬롯별 Lease 및 내부 작업 구간 시각화(라이브 자동 스크롤 + 종료 후 전체 줌/탐색).
-  - **락 경합 분석 뷰**: MySQL Blocker ↔ Waiter 관계 시각화 및 해당 Lease/요청 연결, 폴링 공백 표시.
-  - **정규화 SQL(Fingerprint) 집계 및 N+1·느린 쿼리 핫스팟**: 리터럴을 마스킹한 SQL 템플릿/해시 기준 집계와 단일 요청·Lease 내 반복 호출 탐지.
-  - **Before-After 비교**: 두 캡처 결과(튜닝 전후)의 지연·점유·쿼리 횟수·원인 비중 증감(Δ) 대조.
-  - **Perfetto 내보내기(보조)**: 필요 시 기존 Perfetto Trace Event Format JSON으로 내보내기 지원.
-- **Spring Boot Starter 자동 설정**: `DataSource` 자동 래핑, 필터·트랜잭션 리스너·로컬 제어 엔드포인트 자동 등록.
+  - **내장 SQLite (WAL 모드)**: `scree-server`가 단독 소유하는 `~/.scree/scree.db`로 대용량 캡처(100k+ 이벤트 검증)·다회 이력·시간창 줌 조회를 고속 처리(대상 JVM은 직접 DB에 쓰지 않으며, 저장 계층은 `CaptureStore` 인터페이스로 추상화).
+- **로컬 독립 실행형 웹 UI (`scree-server` + `scree-ui`) 및 독립 CLI**:
+  - **캡처 제어 (Start/Stop + Live Mode + 1클릭 데모 + JSONL 임포트)**: 대상 앱 재시작 없이 로컬 제어 엔드포인트로 단기 캡처, 데모 시나리오 즉시 적재, `events.jsonl` 드래그&드롭 임포트 지원.
+  - **Overview 대시보드**: 풀 포화도, P50/P95/P99 획득 대기·점유 시간, 100% 배타적 원인 분해(`EXTERNAL_IO_OBSERVED` 포함), 데이터 완전성 상태, Markdown(`.md`) 리포트 내보내기.
+  - **전용 커넥션 풀 타임라인**: Canvas 2D 물리 세션별 Lease 시각화, 42px 미니맵 스크러버, `#lease/라우트` 강조 검색, 멀티 풀 필터, 키보드 단축키(`W/S/A/D/0/Esc`), 50ms 이상 슬로우 Lease `CALL SITE` 인스펙터.
+  - **락 경합 분석 뷰**: MySQL/PostgreSQL Blocker ↔ Waiter 토폴로지 그래프, **Root Blocker** 강조, **데드락 순환** 탐지, `POLL_GAP` 공백 표시.
+  - **정규화 SQL(Fingerprint) 집계 및 N+1·느린 쿼리 핫스팟**: 리터럴 마스킹 SQL 템플릿/해시 집계와 단일 Lease 내 반복 호출 탐지.
+  - **Before-After 비교 & 오프라인 CLI CI 게이트**: 두 캡처의 정량 Δ 대조 + Markdown/Perfetto 내보내기, 독립 CLI(`scree analyze` / `compare` / `check`)를 통한 CI 회귀 차단.
+- **Spring Boot Starter 자동 설정**: 단일/멀티 `DataSource` 자동 래핑, 필터·트랜잭션 리스너·외부 HTTP 인터셉터·MySQL/PostgreSQL 락 폴러·로컬 제어 엔드포인트 자동 등록.
 
 ### 제외 범위 (Non-Goals)
 - 범용 APM, 상시 운영(Production) 모니터링, SaaS·클라우드 관측, 분산 추적(Multi-service tracing).
 - 별도 외부/분산 시계열 DB(ClickHouse, Prometheus, 외부 DB 클러스터 등) 운영, 복잡한 메시지 브로커 스트리밍 파이프라인, AI 자동 진단.
-- WebFlux·범용 비동기 컨텍스트 전파, 다중·라우팅 DataSource, XA·분산 트랜잭션.
+- WebFlux·범용 비동기 컨텍스트 전파, XA·분산 트랜잭션.
 
 ## 기술 학습과 참고 구현
 

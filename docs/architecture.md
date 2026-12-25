@@ -4,30 +4,14 @@
 
 Scree는 **대상 애플리케이션 내부의 경량 수집기(`Target JVM`)**와 **별도 프로세스로 실행되는 로컬 수집·저장·분석·웹 서버(`scree-server`)**, 그리고 **실시간 웹 대시보드(`scree-ui`)**로 분리한 구조다.
 
-> **절대 원칙**: Target JVM은 프로파일러 DB(SQLite)에 직접 쓰지 않으며, 브라우저 WebSocket도 직접 서빙하지 않는다. 측정 대상 MySQL 또한 프로파일러 저장소로 절대 공유하지 않는다.
+> **절대 원칙**: Target JVM은 프로파일러 DB(SQLite)에 직접 쓰지 않으며, 브라우저 WebSocket도 직접 서빙하지 않는다. 측정 대상 MySQL/PostgreSQL 또한 프로파일러 저장소로 절대 공유하지 않는다.
 
-```text
-[Target Spring Boot App (Local / Isolated)]            [MySQL 8.4]
-  ├── scree-spring-boot-starter                             │
-  ├── scree-capture                                         │
-  │    ├── HTTP Filter / Tx Listener / JDBC Proxy           │
-  │    ├── SQL Normalizer (Fingerprint)                     │
-  │    ├── Dynamic CaptureController (Start/Stop)           ├── Performance Schema
-  │    ├── Local Control API (127.0.0.1 only)               │   (별도 연결 락 폴러)
-  │    └── Async JSONL Writer (100~200ms 배치 flush)        │
-  └──────────────────────────┬──────────────────────────────┘
-                             ▼ (Local events.jsonl — 실시간 append)
-                 [scree-server (Local CLI / HTTP + WS Server)]
-                   ├── JsonlTailIngester (바이트 오프셋 실시간 Tail)
-                   ├── SqliteCaptureStore (내장 SQLite WAL · ~/.scree/scree.db)
-                   ├── scree-analyzer (Attribution, Lock, SQL/N+1, Compare)
-                   ├── LiveTickAggregator (250~500ms 집계·배치)
-                   ├── WebSocket Hub (/ws/captures/{id}/live)
-                   ├── Control Proxy → Target App
-                   └── REST API + Static SPA Hosting
-                             ▼ (HTTP REST + WebSocket)
-                 [scree-ui (React + TypeScript + Vite)]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/architecture/scree-architecture-dark.png">
+    <img src="../assets/architecture/scree-architecture.png" width="100%" alt="Scree System Architecture">
+  </picture>
+</p>
 
 ## 모듈 책임과 의존 방향
 
@@ -35,12 +19,12 @@ Scree는 **대상 애플리케이션 내부의 경량 수집기(`Target JVM`)**�
 
 | 모듈 | 책임 | 의존 경계 |
 | --- | --- | --- |
-| `scree-core` | 버전 지정 JSONL 이벤트 모델(`record`), SQL 정규화·Fingerprint 생성, 공통 메타·에러 타입 | 외부 프레임워크·Spring·JDBC 드라이버 의존성 없음 (순수 Java) |
-| `scree-capture` | 요청·트랜잭션 컨텍스트, JDBC 래퍼, MySQL 세션 ID 조회, 락 폴러, 동적 `CaptureController`, lock-free 이벤트 버퍼·배치 flush JSONL Writer, 로컬 제어 엔드포인트 | `scree-core`에 의존. Analyzer/Server/SQLite에 의존하지 않는다. |
-| `scree-spring-boot-starter` | `DataSource` 자동 래핑(`BeanPostProcessor`), `JdbcTransactionManager`·`JpaTransactionManager`(Hibernate/OSIV) 리스너 자동 연결, 설정 바인딩 및 로컬 안전 가드 | `scree-capture`와 Spring Boot AutoConfigure에 의존 |
-| `scree-analyzer` | JSONL/이벤트 스트림 파싱, Lease 복원, 배타적 시간 분해, 세션·락 상관관계, SQL/N+1 핫스팟 집계, Before-After 비교, Perfetto 내보내기 | `scree-core`에 의존. Spring·Connector/J 없이 동작한다. |
-| `scree-server` | 로컬 실행 CLI(`scree serve`), `events.jsonl` 실시간 Tail Ingest, 내장 SQLite WAL 저장·인덱싱(Repository 추상화), WebSocket Live Tick 브로드캐스트, 분석/비교 REST API, 대상 앱 제어 프록시, `scree-ui` 정적 서빙 | `scree-core`, `scree-analyzer`에 의존 |
-| `scree-ui` | React + TypeScript + Vite 기반 전용 웹 대시보드(Capture Control + Live Mode, Overview, Pool Timeline, Lock View, SQL Hotspots, Compare) | `scree-server` REST/WebSocket 계약에만 의존 |
+| `scree-core` | 버전 지정 JSONL 이벤트 모델(`ScreeEvent` sealed interface, `ExternalIoEvent` 포함), SQL 정규화·Fingerprint 생성, 공통 메타·에러 타입 | 외부 프레임워크·Spring·JDBC 드라이버 의존성 없음 (순수 Java) |
+| `scree-capture` | 요청·트랜잭션 컨텍스트, JDBC 래퍼, `CaptureHttpClientInterceptor`(외부 HTTP), `CallSiteResolver`(슬로우 Lease `StackWalker`), `DbSessionIdResolver`(MySQL/PostgreSQL), `LockPoller` SPI(`MySqlLockPoller`/`PostgresLockPoller`), 동적 `CaptureController`, lock-free 이벤트 버퍼·배치 flush JSONL Writer, 로컬 제어 엔드포인트 | `scree-core`에 의존. Analyzer/Server/SQLite에 의존하지 않는다. |
+| `scree-spring-boot-starter` | 단일/멀티 `DataSource` 자동 래핑(`ScreePoolRegistry`), `JdbcTransactionManager`·`JpaTransactionManager`(Hibernate/OSIV) 리스너 및 `RestTemplate`/`RestClient` 자동 연결, MySQL/PostgreSQL 락 폴러 자동 선택, JMH 벤치마크 하네스(`:starter:runJmh`) | `scree-capture`와 Spring Boot AutoConfigure에 의존 |
+| `scree-analyzer` | JSONL/이벤트 스트림 단일 패스 파싱(`StreamAccumulator`), Lease 복원, 배타적 시간 분해(`EXTERNAL_IO_OBSERVED` 포함), 세션·락 상관관계(Root Blocker & 데드락 순환 DFS), SQL/N+1 핫스팟 집계, Before-After 비교, Perfetto·Markdown 내보내기, CI 게이트 평가(`CiGateEvaluator`) | `scree-core`에 의존. Spring·JDBC 드라이버 없이 동작한다. |
+| `scree-server` | 독립 실행 CLI(`scree serve` / `analyze` / `compare` / `check`), `events.jsonl` 실시간 Tail Ingest 및 JSONL 업로드 가져오기, 내장 SQLite WAL 저장·인덱싱(자동 스키마 마이그레이션 + `CaptureStore` 추상화), WebSocket Live Tick 브로드캐스트, REST API, 대상 앱 제어 프록시, `scree-ui` 정적 서빙 | `scree-core`, `scree-analyzer`에 의존 |
+| `scree-ui` | React 19 + TypeScript + Vite 기반 True Black 다크/라이트·한/EN 대시보드(Capture Control + 1클릭 데모 + JSONL 드롭, Overview, Canvas 2D Pool Timeline + Minimap/단축키/풀 필터, Lock Graph + Root Blocker, SQL Hotspots, Compare + Markdown Export) | `scree-server` REST/WebSocket 계약에만 의존 |
 | `testbed` | 실제 Spring Boot(JDBC + JPA/Hibernate/OSIV)·HikariCP·MySQL 8.4 통합 검증 및 부하/오버헤드 실험 앱 | 필요한 제품 모듈 사용. 제품 코드는 Testbed에 의존하지 않는다. |
 
 모듈은 해당 책임을 구현하는 Phase 시점에 순차적으로 도입한다.
@@ -66,7 +50,7 @@ Application (Controller / Service / Repository)
 
 - **단조 시계**: 같은 JVM의 경과 시간은 `System.nanoTime()` 차분으로 계산한다. Wall clock(`utcAnchor`)은 외부 관측(MySQL 락 폴링, 사용자 시간 표기)을 연결하는 보조 앵커이며, 서로 다른 프로세스의 `nanoTime`을 직접 비교하지 않는다.
 - **비동기 순서 중립성**: 유한 큐 기반 비동기 기록을 허용하므로 JSONL 줄 순서로 인과를 추론하지 않고 `startOffsetNanos`, `endOffsetNanos`, 식별자(`leaseId`, `requestId`, `transactionId`)로 재구성한다.
-- **배타적 시간 분해**: 완전한 Lease는 중복 없는 구간으로 분할되며 각 구간의 합은 Lease 점유 시간과 일치해야 한다. 기본 분류는 `JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `NON_JDBC_RESIDUAL`, `UNKNOWN`이며, 향후 외부 I/O 계측이 명시적으로 추가될 때만 `EXTERNAL_IO_OBSERVED`를 귀속한다.
+- **배타적 시간 분해**: 완전한 Lease는 중복 없는 구간으로 분할되며 각 구간의 합은 Lease 점유 시간과 일치해야 한다. 분류는 `JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `EXTERNAL_IO_OBSERVED`, `NON_JDBC_RESIDUAL`, `UNKNOWN` 6종이며, `CaptureHttpClientInterceptor`로 관측된 외부 HTTP 호출은 `EXTERNAL_IO_OBSERVED`로 명확히 분리 귀속된다.
 - **SQL 정규화와 N+1**: `PreparedStatement` 준비 시점 또는 `Statement` 실행 시점에 SQL 문자열에서 리터럴과 `IN (...)` 목록을 치환해 `sqlFingerprint`(해시)와 `sqlTemplate`(정규화 문자열)을 산출한다. 동일 요청/Lease 내에서 같은 `sqlFingerprint`가 반복 호출되면 N+1 의심 후보로 집계한다.
 
 ## MySQL 락 관측

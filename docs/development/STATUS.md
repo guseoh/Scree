@@ -1,6 +1,6 @@
 # 개발 상태
 
-**현재** Phase 0~6 전체 로드맵 구현·검증 완료 (`scree-spring-boot-starter`, 실시간 WebSocket + SQLite WAL 웹 대시보드, 자체 오버헤드 벤치마크 및 MySQL 8.4.9 5대 병목 실험 완료)
+**현재** Phase 0~6 전체 로드맵 + Hardening 1~4 + UI/UX 전면 개편 + 고도화 Track A~D 및 실서비스 README 개편 완료 (`main` 최신 커밋 기준 전 모듈 Linux/Windows CI 통과)
 
 | Phase | 목표 | 개발 | 검증 | 해설 글 (`docs/guides/`) |
 | --- | --- | --- | --- | --- |
@@ -11,6 +11,8 @@
 | **Phase 4 · WebSocket & 웹 UI (확대 MVP 완성)** | `scree-server` REST+WS Live Tick + `scree-ui` 6개 핵심 화면 + Live Mode | VERIFIED | PASSED · 로컬 Java 31건 + UI Vitest 5건/빌드 + 원격 CI(MySQL 8.4.9 통합 포함) | [phase-04-realtime-streaming-and-ui.md](../guides/phase-04-realtime-streaming-and-ui.md) |
 | **Phase 5 · Starter & JPA/OSIV** | `scree-spring-boot-starter`, `JpaTransactionManager`/Hibernate/OSIV 검증 | VERIFIED | PASSED · 로컬 48건 및 원격 CI(MySQL 8.4.9 통합 10건 포함) | [phase-05-spring-starter-and-osiv.md](../guides/phase-05-spring-starter-and-osiv.md) |
 | **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | VERIFIED | PASSED · 로컬 50건 + 벤치마크·실험 및 원격 CI(MySQL 8.4.9 통합 13건 포함) | [phase-06-experiments-and-benchmark.md](../guides/phase-06-experiments-and-benchmark.md) |
+| **Hardening 4 & UX 개편 (PR #14~#18)** | Apache-2.0 라이선스, 루프백 CSRF/보안 강화, SQLite Perfetto/스트리밍 finalize, 독립 CLI 배포판, 한국어 기본 + True Black 모노크롬 다크/라이트 UI + 1클릭 데모 | VERIFIED | PASSED · Linux(MySQL 8.4.9 통합 포함) · Windows CI 통과 | — |
+| **고도화 Track A~D (PR #19~#24)** | 외부 HTTP I/O·슬로우 Lease Call-Site·Root Blocker/데드락, CLI `analyze`/`compare`/`check` CI 게이트·Markdown·JSONL 임포트, PostgreSQL·멀티 DataSource, 타임라인 미니맵·단축키·100k 스케일 테스트·JMH 1.37 하네스, `stack-diagram` & 스크린샷 기반 README 개편 | VERIFIED | PASSED · UI Vitest 12건 + 100k 이벤트 스케일 + JMH 1.37 실측(`IDLE ~0.00 µs`) + Linux/Windows CI 통과 | — |
 
 개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다.
 
@@ -52,7 +54,7 @@
 
 ## 인계
 
-Phase 0~6 전체 로드맵이 완료되었다. 후속 작업은 선택적 확장으로 진행한다.
+Phase 0~6 로드맵, Hardening 4, UI/UX 개편, 그리고 고도화 Track A~D까지 모두 구현·검증 완료되어 `main`에 반영되었다.
 
 1. `experiments/pawcycle-integration.md` 절차에 따라 실제 `pawcycle-commerce` 로컬 k6 부하 테스트에 부착해 실서비스 Before-After 리포트 채집
-2. Phase 0~6 완결 해설 글(`docs/guides/phase-00~06*.md`) 기반 기술 블로그 발행
+2. Phase 0~6 완결 해설 글(`docs/guides/phase-00~06*.md`) 기반 기술 블로그 발행 및 Maven Central 정식 배포(선택)
