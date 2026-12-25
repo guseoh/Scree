@@ -6,6 +6,7 @@ import io.github.guseoh.scree.server.control.TargetControlClient;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** CLI entry point for running the local standalone Scree web server (scree serve). */
 public final class ScreeServerMain {
@@ -38,16 +39,31 @@ public final class ScreeServerMain {
             }
         }
 
+        if (!"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host) && !"::1".equals(host)) {
+            System.err.println("[scree-server] WARNING: Binding to non-loopback host '" + host
+                    + "' exposes local capture and target control endpoints to the network.");
+        }
+
         ScreeServerConfig config = new ScreeServerConfig(
                 host, port, homeDir, target, uiDir, Duration.ofMillis(300));
+        CountDownLatch shutdown = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(() -> {
+            shutdown.countDown();
+            try {
+                closed.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }));
         try (ScreeServer server = ScreeServer.start(config)) {
-            CountDownLatch shutdown = new CountDownLatch(1);
-            Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(shutdown::countDown));
             System.out.println("Scree Server listening at " + server.baseUrl());
             System.out.println("  WebSocket stream : " + server.wsBaseUrl() + "/ws/captures/{captureId}/live");
             System.out.println("  SQLite home      : " + homeDir.toAbsolutePath());
             System.out.println("  Target control   : " + server.targetClient().controlBaseUrl());
             shutdown.await();
+        } finally {
+            closed.countDown();
         }
     }
 

@@ -1,6 +1,8 @@
 package io.github.guseoh.scree.server.stream;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
+import io.github.guseoh.scree.analyzer.JdbcOperationMapper;
+import io.github.guseoh.scree.analyzer.OsivDetector;
 import io.github.guseoh.scree.analyzer.TemporalAttributionEngine;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.JdbcOperationRecord;
@@ -8,10 +10,7 @@ import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LeaseTimeSliceRecor
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
-import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
-import io.github.guseoh.scree.core.event.JdbcOtherEvent;
-import io.github.guseoh.scree.core.event.JdbcRollbackEvent;
 import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
 import io.github.guseoh.scree.core.event.LeaseReleaseEvent;
 import io.github.guseoh.scree.core.event.LockPollSampleEvent;
@@ -50,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Stage-2 batching aggregator converting raw tailed ScreeEvent batches into 250-500ms LIVE_TICK
  * payloads, ALERT notifications, SNAPSHOT sliding windows, and CAPTURE_COMPLETED/FAILED frames.
+ * Reuses JdbcOperationMapper, TemporalAttributionEngine, and OsivDetector so live and offline match.
  */
 public final class LiveTickAggregator implements AutoCloseable {
     public static final Duration DEFAULT_TICK_INTERVAL = Duration.ofMillis(300);
@@ -57,13 +57,12 @@ public final class LiveTickAggregator implements AutoCloseable {
     private static final int MAX_RECENT_FAILED = 300;
     private static final int MAX_RECENT_GAPS = 200;
     private static final int MAX_RECENT_SAMPLES = 500;
-    private static final int N_PLUS_ONE_THRESHOLD = 5;
+    private static final int MAX_BOUNDED_INDEX = 5_000;
     private static final int LOCK_SPIKE_THRESHOLD = 5;
     private static final double NANOS_PER_MS = 1_000_000.0;
 
     private final String captureId;
     private final LiveStreamHub hub;
-    private final Duration tickInterval;
     private final ScheduledExecutorService scheduler;
     private final ScheduledFuture<?> tickTask;
     private final Object stateLock = new Object();
@@ -83,11 +82,13 @@ public final class LiveTickAggregator implements AutoCloseable {
     private long seq;
     private long lastEmitWallMs;
     private long lastPollEndNanos = -1L;
+    private long lastErrorLogWallMs;
     private boolean completed;
 
     private final Map<Long, OpenLease> openLeases = new LinkedHashMap<>();
-    private final Map<Long, String> routeByRequest = new HashMap<>();
-    private final Map<Long, Long> txEndByTxId = new HashMap<>();
+    private final Map<Long, String> routeByRequest = boundedLruMap(MAX_BOUNDED_INDEX);
+    private final Map<Long, Long> txEndByTxId = boundedLruMap(MAX_BOUNDED_INDEX);
+    private final Map<Long, Long> requestIdByLease = boundedLruMap(MAX_RECENT_LEASES * 2);
     private final Deque<LiveLeaseItem> recentLeases = new ArrayDeque<>(MAX_RECENT_LEASES);
     private final Deque<LiveFailedAcquireItem> recentFailedAcquires = new ArrayDeque<>(MAX_RECENT_FAILED);
     private final Deque<PollGapView> recentPollGaps = new ArrayDeque<>(MAX_RECENT_GAPS);
@@ -110,10 +111,10 @@ public final class LiveTickAggregator implements AutoCloseable {
     public LiveTickAggregator(String captureId, LiveStreamHub hub, Duration tickInterval) {
         this.captureId = Objects.requireNonNull(captureId, "captureId");
         this.hub = Objects.requireNonNull(hub, "hub");
-        this.tickInterval = Objects.requireNonNull(tickInterval, "tickInterval");
+        Duration interval = Objects.requireNonNull(tickInterval, "tickInterval");
         this.label = captureId;
         this.hub.registerSnapshotProvider(captureId, this::snapshot);
-        long periodMs = Math.max(25L, tickInterval.toMillis());
+        long periodMs = Math.max(25L, interval.toMillis());
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r ->
                 Thread.ofPlatform().daemon().name("scree-tick-" + captureId).unstarted(r));
         this.tickTask = scheduler.scheduleAtFixedRate(this::flushTickQuietly, periodMs, periodMs, TimeUnit.MILLISECONDS);
@@ -131,13 +132,14 @@ public final class LiveTickAggregator implements AutoCloseable {
     }
 
     public void onComplete(AnalyzedCapture analyzed) {
+        TickBroadcast pendingBroadcast;
         CaptureCompletedMessage doneMsg;
         synchronized (stateLock) {
             if (completed) {
                 return;
             }
             completed = true;
-            flushTickLocked(true);
+            pendingBroadcast = prepareTickLocked(true);
             status = analyzed.run().status();
             completeness = analyzed.run().completeness();
             observedEvents = analyzed.run().observedEvents();
@@ -154,6 +156,7 @@ public final class LiveTickAggregator implements AutoCloseable {
                     : CaptureCompletedMessage.completed(captureId, doneSeq, completeness, summary);
         }
         tickTask.cancel(false);
+        broadcastBatch(pendingBroadcast);
         hub.broadcastObject(captureId, doneMsg.type(), doneMsg);
         hub.unregisterSnapshotProvider(captureId);
         scheduler.shutdown();
@@ -189,7 +192,9 @@ public final class LiveTickAggregator implements AutoCloseable {
             case HttpRequestEvent http -> {
                 observedEvents++;
                 if (http.requestId() != null && http.route() != null) {
-                    routeByRequest.put(http.requestId(), http.httpMethod() + " " + http.route());
+                    String route = http.httpMethod() + " " + http.route();
+                    routeByRequest.put(http.requestId(), route);
+                    backfillRouteLocked(http.requestId(), route);
                 }
                 dirty = true;
             }
@@ -208,6 +213,9 @@ public final class LiveTickAggregator implements AutoCloseable {
                     openLeases.put(acq.leaseId(), new OpenLease(
                             acq.leaseId(), connId, acq.startOffsetNanos(), acq.endOffsetNanos(),
                             acq.requestId(), acq.transactionId()));
+                    if (acq.requestId() != null) {
+                        requestIdByLease.put(acq.leaseId(), acq.requestId());
+                    }
                 } else if ("FAILURE".equals(acq.outcome())) {
                     String route = acq.requestId() == null ? null : routeByRequest.get(acq.requestId());
                     LiveFailedAcquireItem item = new LiveFailedAcquireItem(
@@ -224,54 +232,21 @@ public final class LiveTickAggregator implements AutoCloseable {
                 observedEvents++;
                 OpenLease lease = openLeases.get(ex.leaseId());
                 if (lease != null) {
-                    lease.addOp(new JdbcOperationRecord(
-                            ex.eventId(), ex.leaseId(), ex.requestId(), ex.transactionId(),
-                            ex.sqlFingerprint(), ex.sqlTemplate(), ex.sqlKind(),
-                            "JDBC_EXECUTE", ex.jdbcMethod(), null, ex.outcome(),
-                            ex.error() == null ? null : ex.error().exceptionClass(),
-                            ex.error() == null ? null : ex.error().sqlState(),
-                            ex.error() == null ? null : ex.error().vendorCode(),
-                            ex.startOffsetNanos(), ex.endOffsetNanos(), ex.durationNanos()));
+                    lease.addOp(JdbcOperationMapper.fromEvent(ex));
                     if (ex.sqlFingerprint() != null) {
                         lease.fpCounts.merge(ex.sqlFingerprint(), 1, Integer::sum);
                     }
                 }
             }
-            case JdbcCommitEvent c -> {
-                observedEvents++;
-                recordOp(c.leaseId(), new JdbcOperationRecord(
-                        c.eventId(), c.leaseId(), c.requestId(), c.transactionId(),
-                        null, null, null, "JDBC_COMMIT", c.jdbcMethod(), null, c.outcome(),
-                        c.error() == null ? null : c.error().exceptionClass(),
-                        c.error() == null ? null : c.error().sqlState(),
-                        c.error() == null ? null : c.error().vendorCode(),
-                        c.startOffsetNanos(), c.endOffsetNanos(), c.durationNanos()));
-            }
-            case JdbcRollbackEvent r -> {
-                observedEvents++;
-                recordOp(r.leaseId(), new JdbcOperationRecord(
-                        r.eventId(), r.leaseId(), r.requestId(), r.transactionId(),
-                        null, null, null, "JDBC_ROLLBACK", r.jdbcMethod(), r.rollbackScope(), r.outcome(),
-                        r.error() == null ? null : r.error().exceptionClass(),
-                        r.error() == null ? null : r.error().sqlState(),
-                        r.error() == null ? null : r.error().vendorCode(),
-                        r.startOffsetNanos(), r.endOffsetNanos(), r.durationNanos()));
-            }
-            case JdbcOtherEvent o -> {
-                observedEvents++;
-                recordOp(o.leaseId(), new JdbcOperationRecord(
-                        o.eventId(), o.leaseId(), o.requestId(), o.transactionId(),
-                        null, null, null, "JDBC_OTHER", o.jdbcMethod(), null, o.outcome(),
-                        o.error() == null ? null : o.error().exceptionClass(),
-                        o.error() == null ? null : o.error().sqlState(),
-                        o.error() == null ? null : o.error().vendorCode(),
-                        o.startOffsetNanos(), o.endOffsetNanos(), o.durationNanos()));
-            }
             case LeaseReleaseEvent rel -> {
                 observedEvents++;
-                OpenLease lease = openLeases.remove(rel.leaseId());
+                OpenLease lease = openLeases.get(rel.leaseId());
                 if (lease != null) {
-                    completeLeaseLocked(lease, rel);
+                    lease.addOp(JdbcOperationMapper.fromEvent(rel));
+                    if ("SUCCESS".equals(rel.outcome())) {
+                        openLeases.remove(rel.leaseId());
+                        completeLeaseLocked(lease, rel);
+                    }
                 }
                 dirty = true;
             }
@@ -288,9 +263,11 @@ public final class LiveTickAggregator implements AutoCloseable {
             }
             case LockWaitObservedEvent w -> {
                 observedEvents++;
-                for (OpenLease lease : openLeases.values()) {
-                    if (lease.mysqlConnectionId == w.waiterConnId()) {
-                        lease.hasLockWait = true;
+                if (w.waiterConnId() > 0) {
+                    for (OpenLease lease : openLeases.values()) {
+                        if (lease.mysqlConnectionId == w.waiterConnId()) {
+                            lease.hasLockWait = true;
+                        }
                     }
                 }
                 pendingLockEdges.add(new LiveLockEdgeItem(
@@ -311,14 +288,47 @@ public final class LiveTickAggregator implements AutoCloseable {
                 }
                 dirty = true;
             }
+            default -> {
+                JdbcOperationRecord op = JdbcOperationMapper.fromEvent(event);
+                if (op != null) {
+                    observedEvents++;
+                    OpenLease lease = openLeases.get(op.leaseId());
+                    if (lease != null) {
+                        lease.addOp(op);
+                    }
+                }
+            }
         }
     }
 
-    private void recordOp(long leaseId, JdbcOperationRecord op) {
-        OpenLease lease = openLeases.get(leaseId);
-        if (lease != null) {
-            lease.addOp(op);
+    private void backfillRouteLocked(long requestId, String route) {
+        for (int i = 0; i < pendingNewLeases.size(); i++) {
+            LiveLeaseItem item = pendingNewLeases.get(i);
+            if (item.route() == null && Long.valueOf(requestId).equals(requestIdByLease.get(item.leaseId()))) {
+                pendingNewLeases.set(i, withRoute(item, route));
+            }
         }
+        if (!recentLeases.isEmpty()) {
+            List<LiveLeaseItem> copy = new ArrayList<>(recentLeases);
+            boolean changed = false;
+            for (int i = 0; i < copy.size(); i++) {
+                LiveLeaseItem item = copy.get(i);
+                if (item.route() == null && Long.valueOf(requestId).equals(requestIdByLease.get(item.leaseId()))) {
+                    copy.set(i, withRoute(item, route));
+                    changed = true;
+                }
+            }
+            if (changed) {
+                recentLeases.clear();
+                recentLeases.addAll(copy);
+            }
+        }
+    }
+
+    private static LiveLeaseItem withRoute(LiveLeaseItem item, String route) {
+        return new LiveLeaseItem(item.leaseId(), item.mysqlConnectionId(), item.acquireStartNanos(),
+                item.startOffsetNanos(), item.endOffsetNanos(), route,
+                item.hasLockWait(), item.osivExtended(), item.txEndOffsetNanos(), item.slices());
     }
 
     private void completeLeaseLocked(OpenLease lease, LeaseReleaseEvent rel) {
@@ -335,7 +345,7 @@ public final class LiveTickAggregator implements AutoCloseable {
 
         String route = lease.requestId == null ? null : routeByRequest.get(lease.requestId);
         Long txEnd = lease.transactionId == null ? null : txEndByTxId.get(lease.transactionId);
-        boolean osivExtended = txEnd != null && endNanos - txEnd >= 5_000_000L;
+        boolean osivExtended = OsivDetector.isOsivExtended(txEnd, result.slices(), lease.ops);
 
         LiveLeaseItem item = new LiveLeaseItem(
                 lease.leaseId, lease.mysqlConnectionId, lease.acquireStartNanos,
@@ -345,7 +355,7 @@ public final class LiveTickAggregator implements AutoCloseable {
         pushBounded(recentLeases, item, MAX_RECENT_LEASES);
 
         for (Map.Entry<String, Integer> entry : lease.fpCounts.entrySet()) {
-            if (entry.getValue() >= N_PLUS_ONE_THRESHOLD) {
+            if (entry.getValue() >= CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD) {
                 pendingAlerts.add(new PendingAlert(
                         "INFO", "N_PLUS_ONE_DETECTED",
                         "Lease #" + lease.leaseId + " repeated SQL fingerprint " + entry.getKey()
@@ -357,22 +367,29 @@ public final class LiveTickAggregator implements AutoCloseable {
 
     private void flushTickQuietly() {
         try {
+            TickBroadcast batch;
             synchronized (stateLock) {
-                flushTickLocked(false);
+                batch = prepareTickLocked(false);
             }
-        } catch (RuntimeException ignored) {
-            // Never let a transient tick serialization error kill the scheduled executor.
+            // Broadcast outside stateLock so slow serialization or hub contention never blocks onBatch/snapshot.
+            broadcastBatch(batch);
+        } catch (RuntimeException err) {
+            long now = System.currentTimeMillis();
+            if (now - lastErrorLogWallMs >= 5_000L) {
+                lastErrorLogWallMs = now;
+                System.err.println("[scree-tick] Tick flush error for " + captureId + ": " + err.getMessage());
+            }
         }
     }
 
-    private void flushTickLocked(boolean force) {
+    private TickBroadcast prepareTickLocked(boolean force) {
         if (completed && !force) {
-            return;
+            return null;
         }
         long nowWallMs = System.currentTimeMillis();
         boolean heartbeatDue = (nowWallMs - lastEmitWallMs) >= 1_000L;
         if (!force && !dirty && !heartbeatDue) {
-            return;
+            return null;
         }
 
         if (pendingLockWaitsDelta >= LOCK_SPIKE_THRESHOLD) {
@@ -392,7 +409,12 @@ public final class LiveTickAggregator implements AutoCloseable {
                 List.copyOf(pendingLockEdges),
                 List.copyOf(pendingPollGaps));
 
-        List<PendingAlert> alertsToSend = deduplicateAlerts(pendingAlerts);
+        List<PendingAlert> alertsRaw = deduplicateAlerts(pendingAlerts);
+        List<LiveAlertMessage> alertMsgs = new ArrayList<>(alertsRaw.size());
+        for (PendingAlert alert : alertsRaw) {
+            alertMsgs.add(LiveAlertMessage.of(
+                    captureId, ++seq, alert.severity(), alert.code(), alert.message(), alert.atOffsetNanos()));
+        }
 
         pendingNewLeases = new ArrayList<>();
         pendingFailedAcquires = new ArrayList<>();
@@ -405,10 +427,15 @@ public final class LiveTickAggregator implements AutoCloseable {
         lastEmitWallMs = nowWallMs;
         dirty = false;
 
-        hub.broadcastObject(captureId, "LIVE_TICK", tick);
-        for (PendingAlert alert : alertsToSend) {
-            LiveAlertMessage alertMsg = LiveAlertMessage.of(
-                    captureId, ++seq, alert.severity(), alert.code(), alert.message(), alert.atOffsetNanos());
+        return new TickBroadcast(tick, List.copyOf(alertMsgs));
+    }
+
+    private void broadcastBatch(TickBroadcast batch) {
+        if (batch == null) {
+            return;
+        }
+        hub.broadcastObject(captureId, "LIVE_TICK", batch.tick());
+        for (LiveAlertMessage alertMsg : batch.alerts()) {
             hub.broadcastObject(captureId, "ALERT", alertMsg);
         }
     }
@@ -441,6 +468,15 @@ public final class LiveTickAggregator implements AutoCloseable {
                 failedDelta, lockDelta);
     }
 
+    private static <K, V> Map<K, V> boundedLruMap(int maxEntries) {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > maxEntries;
+            }
+        };
+    }
+
     private static <T> void pushBounded(Deque<T> deque, T item, int cap) {
         while (deque.size() >= cap) {
             deque.pollFirst();
@@ -460,6 +496,8 @@ public final class LiveTickAggregator implements AutoCloseable {
     }
 
     private record PendingAlert(String severity, String code, String message, long atOffsetNanos) {}
+
+    private record TickBroadcast(LiveTickMessage tick, List<LiveAlertMessage> alerts) {}
 
     private static final class OpenLease {
         final long leaseId;

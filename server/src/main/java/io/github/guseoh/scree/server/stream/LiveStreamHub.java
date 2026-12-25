@@ -3,6 +3,7 @@ package io.github.guseoh.scree.server.stream;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
 import io.github.guseoh.scree.server.store.CaptureStore;
 import io.github.guseoh.scree.server.store.StoreModels.CaptureSummaryView;
+import io.github.guseoh.scree.server.store.StoreModels.PollGapView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineLaneView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineLeaseView;
 import io.github.guseoh.scree.server.store.StoreModels.TimelineView;
@@ -31,9 +32,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
- * Per-capture WebSocket broadcast hub with bounded per-client send queues.
+ * Per-capture WebSocket broadcast hub with bounded per-client send queues and atomic registry management.
  * Slow consumers never block the ingester or fast consumers: oldest queued LIVE_TICK frames
- * are evicted while SNAPSHOT, ALERT, and CAPTURE_COMPLETED/FAILED frames are preserved.
+ * are evicted first, while SNAPSHOT and CAPTURE_COMPLETED/FAILED control frames are preserved.
  */
 public final class LiveStreamHub implements AutoCloseable {
     public static final int DEFAULT_MAX_CLIENT_QUEUE = 32;
@@ -71,20 +72,39 @@ public final class LiveStreamHub implements AutoCloseable {
         }
         ClientConnection conn = new ClientConnection(captureId, text -> sendText(session, text), () -> closeQuietly(session), maxQueueSize);
         conn.attachSession(session);
-        registerConnection(captureId, conn);
+        if (!registerConnection(captureId, conn)) {
+            closeQuietly(session);
+            return;
+        }
         enqueueInitialState(captureId, conn);
     }
 
     /** Registers a custom sender connection (also used directly in unit tests for backpressure checks). */
     ClientConnection registerConnection(String captureId, FrameSender sender, Runnable closer) {
         ClientConnection conn = new ClientConnection(captureId, sender, closer, maxQueueSize);
-        registerConnection(captureId, conn);
+        registerConnection(captureId, (ClientConnection) conn, true);
         return conn;
     }
 
-    private void registerConnection(String captureId, ClientConnection conn) {
-        clientsByCapture.computeIfAbsent(captureId, ignored -> new CopyOnWriteArrayList<>()).add(conn);
+    private boolean registerConnection(String captureId, ClientConnection conn) {
+        return registerConnection(captureId, conn, false);
+    }
+
+    private boolean registerConnection(String captureId, ClientConnection conn, boolean allowReturn) {
+        if (closed.get() && !allowReturn) {
+            return false;
+        }
+        clientsByCapture.compute(captureId, (id, existing) -> {
+            CopyOnWriteArrayList<ClientConnection> list = existing != null ? existing : new CopyOnWriteArrayList<>();
+            list.add(conn);
+            return list;
+        });
+        if (closed.get()) {
+            removeConnection(captureId, conn);
+            return false;
+        }
         conn.start();
+        return true;
     }
 
     public void unregister(String captureId, Session session) {
@@ -94,23 +114,16 @@ public final class LiveStreamHub implements AutoCloseable {
         }
         for (ClientConnection conn : list) {
             if (conn.matchesSession(session)) {
-                list.remove(conn);
-                conn.close();
+                removeConnection(captureId, conn);
             }
-        }
-        if (list.isEmpty()) {
-            clientsByCapture.remove(captureId, list);
         }
     }
 
     void removeConnection(String captureId, ClientConnection conn) {
-        CopyOnWriteArrayList<ClientConnection> list = clientsByCapture.get(captureId);
-        if (list != null) {
+        clientsByCapture.computeIfPresent(captureId, (id, list) -> {
             list.remove(conn);
-            if (list.isEmpty()) {
-                clientsByCapture.remove(captureId, list);
-            }
-        }
+            return list.isEmpty() ? null : list;
+        });
         conn.close();
     }
 
@@ -143,8 +156,7 @@ public final class LiveStreamHub implements AutoCloseable {
         }
         for (ClientConnection conn : list) {
             if (!conn.enqueue(type, json)) {
-                list.remove(conn);
-                conn.close();
+                removeConnection(captureId, conn);
             }
         }
     }
@@ -211,7 +223,7 @@ public final class LiveStreamHub implements AutoCloseable {
 
         List<LiveLeaseItem> recentLeases = new ArrayList<>();
         List<LiveFailedAcquireItem> recentFailed = new ArrayList<>();
-        List<io.github.guseoh.scree.server.store.StoreModels.PollGapView> pollGaps = List.of();
+        List<PollGapView> pollGaps = List.of();
         if (timelineOpt.isPresent()) {
             TimelineView tv = timelineOpt.get();
             for (TimelineLaneView lane : tv.lanes()) {
@@ -229,9 +241,10 @@ public final class LiveStreamHub implements AutoCloseable {
         }
         double acqP95 = overviewOpt.map(o -> o.acquireWaitMs().p95()).orElse(0.0);
         double leaseP95 = overviewOpt.map(o -> o.leaseDurationMs().p95()).orElse(0.0);
+        int activeLeases = "CAPTURING".equals(run.status()) ? (int) run.openLeases() : 0;
         LiveKpis kpis = new LiveKpis(
                 Math.round(durationNanos / NANOS_PER_MS),
-                0, run.maxPoolSize(), run.observedEvents(), run.droppedEvents(),
+                activeLeases, run.maxPoolSize(), run.observedEvents(), run.droppedEvents(),
                 acqP95, leaseP95, 0, 0);
         return LiveSnapshotMessage.of(
                 run.captureId(), 0L, run.status(), run.completeness(),
@@ -250,11 +263,6 @@ public final class LiveStreamHub implements AutoCloseable {
             }
         }
         return null;
-    }
-
-    private void register(String captureId, Session session, ClientConnection conn) {
-        conn.attachSession(session);
-        registerConnection(captureId, conn);
     }
 
     private static void sendText(Session session, String text) throws IOException {
@@ -339,15 +347,15 @@ public final class LiveStreamHub implements AutoCloseable {
                 }
                 if (queue.size() >= capacity) {
                     if ("LIVE_TICK".equals(type)) {
-                        if (!evictOldestLiveTickLocked()) {
-                            droppedTickCount.incrementAndGet();
+                        evictFirstOfTypeLocked("LIVE_TICK");
+                        droppedTickCount.incrementAndGet();
+                        if (queue.size() >= capacity) {
                             return true;
                         }
-                        droppedTickCount.incrementAndGet();
                     } else {
-                        // Prefer dropping oldest LIVE_TICK to preserve control frames (SNAPSHOT/ALERT/COMPLETE).
-                        if (!evictOldestLiveTickLocked()) {
-                            queue.pollFirst();
+                        // Prefer dropping oldest LIVE_TICK, then ALERT; never evict SNAPSHOT/CAPTURE_COMPLETED/FAILED.
+                        if (!evictFirstOfTypeLocked("LIVE_TICK") && !evictFirstOfTypeLocked("ALERT")) {
+                            return true;
                         }
                     }
                 }
@@ -357,10 +365,10 @@ public final class LiveStreamHub implements AutoCloseable {
             }
         }
 
-        private boolean evictOldestLiveTickLocked() {
+        private boolean evictFirstOfTypeLocked(String frameType) {
             Iterator<QueuedFrame> it = queue.iterator();
             while (it.hasNext()) {
-                if ("LIVE_TICK".equals(it.next().type())) {
+                if (frameType.equals(it.next().type())) {
                     it.remove();
                     return true;
                 }

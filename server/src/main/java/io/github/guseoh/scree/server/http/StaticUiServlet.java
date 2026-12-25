@@ -7,8 +7,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -46,11 +48,13 @@ public final class StaticUiServlet extends HttpServlet {
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        String uriPath = req.getRequestURI();
-        if (uriPath == null || uriPath.isEmpty()) {
+        String servletPath = req.getServletPath();
+        String pathInfo = req.getPathInfo();
+        String uriPath = (servletPath == null ? "" : servletPath) + (pathInfo == null ? "" : pathInfo);
+        if (uriPath.isEmpty()) {
             uriPath = "/";
         }
-        if (uriPath.contains("..") || uriPath.indexOf('\0') >= 0) {
+        if (hasUnsafeSegments(uriPath)) {
             resp.sendError(HttpServletResponse.SC_BAD_REQUEST);
             return;
         }
@@ -60,12 +64,16 @@ public final class StaticUiServlet extends HttpServlet {
             relative = "index.html";
         }
 
-        if (tryServe(relative, resp)) {
-            return;
-        }
-
-        // SPA history fallback for client-side routes without a static file extension.
-        if (!hasExtension(relative) && tryServe("index.html", resp)) {
+        try {
+            if (tryServe(relative, resp)) {
+                return;
+            }
+            // SPA history fallback for client-side routes without a static file extension.
+            if (!hasExtension(relative) && tryServe("index.html", resp)) {
+                return;
+            }
+        } catch (InvalidPathException badPath) {
+            resp.sendError(HttpServletResponse.SC_BAD_REQUEST);
             return;
         }
 
@@ -78,23 +86,60 @@ public final class StaticUiServlet extends HttpServlet {
         resp.sendError(HttpServletResponse.SC_NOT_FOUND);
     }
 
+    private static boolean hasUnsafeSegments(String uriPath) {
+        if (uriPath.indexOf('\0') >= 0 || uriPath.indexOf('\\') >= 0) {
+            return true;
+        }
+        String lower = uriPath.toLowerCase();
+        if (lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c")) {
+            return true;
+        }
+        for (String seg : uriPath.split("/")) {
+            if ("..".equals(seg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean tryServe(String relative, HttpServletResponse resp) throws IOException {
-        if (externalUiDir != null) {
+        if (externalUiDir != null && Files.isDirectory(externalUiDir)) {
+            Path realRoot = externalUiDir.toRealPath();
             Path candidate = externalUiDir.resolve(relative).normalize();
             if (candidate.startsWith(externalUiDir) && Files.isRegularFile(candidate)) {
+                Path realCandidate = candidate.toRealPath();
+                if (!realCandidate.startsWith(realRoot)) {
+                    return false;
+                }
                 resp.setStatus(HttpServletResponse.SC_OK);
                 resp.setContentType(contentType(relative));
                 try (OutputStream out = resp.getOutputStream()) {
-                    Files.copy(candidate, out);
+                    Files.copy(realCandidate, out);
                 }
                 return true;
             }
         }
+        if (relative.endsWith("/")) {
+            return false;
+        }
         String resourcePath = "static/" + relative;
-        try (InputStream in = StaticUiServlet.class.getClassLoader().getResourceAsStream(resourcePath)) {
-            if (in == null) {
+        ClassLoader loader = StaticUiServlet.class.getClassLoader();
+        URL url = loader.getResource(resourcePath);
+        if (url == null) {
+            return false;
+        }
+        // Avoid serving directory listings on file: classpath URLs.
+        if ("file".equalsIgnoreCase(url.getProtocol())) {
+            try {
+                Path p = Path.of(url.toURI());
+                if (Files.isDirectory(p)) {
+                    return false;
+                }
+            } catch (Exception ignored) {
                 return false;
             }
+        }
+        try (InputStream in = url.openStream()) {
             resp.setStatus(HttpServletResponse.SC_OK);
             resp.setContentType(contentType(relative));
             try (OutputStream out = resp.getOutputStream()) {

@@ -9,21 +9,30 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 /**
  * Coordinates target control proxy calls with live JsonlTailIngester and LiveTickAggregator
- * lifecycles, and discovers existing completed captures on server startup.
+ * lifecycles, validates capture file boundaries, and discovers completed captures on startup.
  */
 public final class LiveCaptureManager implements AutoCloseable {
+    private static final int TAIL_SCAN_BYTES = 64 * 1024;
     private static final JsonMapper JSON = new JsonMapper();
 
     private final CaptureStore store;
@@ -38,7 +47,7 @@ public final class LiveCaptureManager implements AutoCloseable {
         this.store = Objects.requireNonNull(store, "store");
         this.targetClient = Objects.requireNonNull(targetClient, "targetClient");
         this.liveStreamHub = Objects.requireNonNull(liveStreamHub, "liveStreamHub");
-        this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath();
+        this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath().normalize();
         this.tickInterval = tickInterval == null ? LiveTickAggregator.DEFAULT_TICK_INTERVAL : tickInterval;
     }
 
@@ -66,8 +75,7 @@ public final class LiveCaptureManager implements AutoCloseable {
                     continue;
                 }
                 try {
-                    String content = Files.readString(eventsPath, StandardCharsets.UTF_8);
-                    if (content.contains("\"CAPTURE_END\"")) {
+                    if (tailContainsCaptureEnd(eventsPath)) {
                         store.reindex(captureId, eventsPath);
                         indexed++;
                     }
@@ -81,6 +89,24 @@ public final class LiveCaptureManager implements AutoCloseable {
         return indexed;
     }
 
+    private static boolean tailContainsCaptureEnd(Path eventsPath) throws IOException {
+        try (FileChannel ch = FileChannel.open(eventsPath, StandardOpenOption.READ)) {
+            long size = ch.size();
+            long pos = Math.max(0L, size - TAIL_SCAN_BYTES);
+            int len = (int) (size - pos);
+            if (len <= 0) {
+                return false;
+            }
+            ByteBuffer buf = ByteBuffer.allocate(len);
+            ch.position(pos);
+            while (buf.hasRemaining() && ch.read(buf) > 0) {
+                // read tail window
+            }
+            String tail = new String(buf.array(), 0, buf.position(), StandardCharsets.UTF_8);
+            return tail.contains("\"CAPTURE_END\"");
+        }
+    }
+
     public ProxyResponse startCapture(String rawRequestBody) {
         ProxyResponse resp = targetClient.startCapture(rawRequestBody);
         if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
@@ -89,13 +115,35 @@ public final class LiveCaptureManager implements AutoCloseable {
                 String captureId = root.hasNonNull("captureId") ? root.get("captureId").asString() : null;
                 String eventsPathRaw = root.hasNonNull("eventsPath") ? root.get("eventsPath").asString() : null;
                 if (captureId != null && !captureId.isBlank() && eventsPathRaw != null && !eventsPathRaw.isBlank()) {
-                    startTracking(captureId, Path.of(eventsPathRaw));
+                    Path validated = validateEventsPath(eventsPathRaw);
+                    startTracking(captureId, validated);
                 }
             } catch (RuntimeException e) {
                 System.err.println("[scree-server] Started capture on target, but failed to attach tailer: " + e.getMessage());
             }
         }
         return resp;
+    }
+
+    /** Ensures target-supplied eventsPath resolves strictly inside capturesDir and targets events.jsonl. */
+    public Path validateEventsPath(String eventsPathRaw) {
+        Path normalized = Path.of(eventsPathRaw).toAbsolutePath().normalize();
+        if (!normalized.startsWith(capturesDir) || !normalized.getFileName().toString().equals("events.jsonl")) {
+            throw new IllegalArgumentException("eventsPath must reside inside " + capturesDir + " and be named events.jsonl");
+        }
+        if (Files.exists(normalized)) {
+            try {
+                Path realCaptures = capturesDir.toRealPath();
+                Path realFile = normalized.toRealPath();
+                if (!realFile.startsWith(realCaptures)) {
+                    throw new IllegalArgumentException("eventsPath escapes capturesDir via symlink");
+                }
+                return realFile;
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Cannot resolve eventsPath: " + e.getMessage(), e);
+            }
+        }
+        return normalized;
     }
 
     public ProxyResponse stopCapture() {
@@ -122,6 +170,7 @@ public final class LiveCaptureManager implements AutoCloseable {
     public void startTracking(String captureId, Path eventsPath) {
         stopTracking(captureId);
         LiveTickAggregator aggregator = new LiveTickAggregator(captureId, liveStreamHub, tickInterval);
+        AtomicReference<ActiveTail> tailRef = new AtomicReference<>();
         JsonlTailIngester ingester = new JsonlTailIngester(
                 captureId,
                 eventsPath,
@@ -129,13 +178,17 @@ public final class LiveCaptureManager implements AutoCloseable {
                 aggregator::onBatch,
                 analyzed -> {
                     aggregator.onComplete(analyzed);
-                    activeTails.remove(captureId);
+                    ActiveTail self = tailRef.get();
+                    if (self != null) {
+                        activeTails.remove(captureId, self);
+                    }
                 },
                 JsonlTailIngester.DEFAULT_MAX_BATCH_SIZE,
                 Duration.ofMillis(40),
-                Duration.ofMillis(120)
+                Duration.ZERO
         );
         ActiveTail tail = new ActiveTail(captureId, ingester, aggregator);
+        tailRef.set(tail);
         activeTails.put(captureId, tail);
         ingester.start();
     }
@@ -145,26 +198,7 @@ public final class LiveCaptureManager implements AutoCloseable {
         if (tail == null) {
             return store.findCapture(captureId).map(c -> "COMPLETED".equals(c.status())).orElse(false);
         }
-        long deadline = System.currentTimeMillis() + Math.max(200L, timeout.toMillis());
-        while (!tail.ingester.isFinalized() && System.currentTimeMillis() < deadline) {
-            try {
-                if (tail.ingester.pollOnce()) {
-                    break;
-                }
-                Thread.sleep(25L);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (IOException | RuntimeException ignored) {
-                try {
-                    Thread.sleep(25L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        }
-        boolean finalized = tail.ingester.isFinalized();
+        boolean finalized = tail.ingester.awaitFinalized(timeout);
         if (finalized) {
             tail.close();
             activeTails.remove(captureId, tail);
@@ -181,6 +215,69 @@ public final class LiveCaptureManager implements AutoCloseable {
 
     public boolean isTracking(String captureId) {
         return activeTails.containsKey(captureId);
+    }
+
+    public void updateMetaJsonIfPresent(String eventsPathRaw, String label, List<String> tags) {
+        if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
+            return;
+        }
+        Path eventsPath = Path.of(eventsPathRaw).toAbsolutePath().normalize();
+        if (!eventsPath.startsWith(capturesDir)) {
+            return;
+        }
+        Path parent = eventsPath.getParent();
+        if (parent == null) {
+            return;
+        }
+        Path metaPath = parent.resolve("meta.json");
+        if (!Files.isRegularFile(metaPath)) {
+            return;
+        }
+        Path tmp = null;
+        try {
+            JsonNode existing = JSON.readTree(Files.readString(metaPath, StandardCharsets.UTF_8));
+            Map<String, Object> updated = new LinkedHashMap<>();
+            existing.properties().forEach(e -> updated.put(e.getKey(), e.getValue()));
+            if (label != null) {
+                updated.put("label", label);
+            }
+            if (tags != null) {
+                updated.put("tags", tags);
+            }
+            tmp = Files.createTempFile(parent, "meta-", ".tmp");
+            Files.writeString(tmp, JSON.writeValueAsString(updated), StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, metaPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException fallback) {
+                Files.move(tmp, metaPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            if (tmp != null) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException suppressed) {
+                    // Best-effort cleanup.
+                }
+            }
+        }
+    }
+
+    public void deleteCaptureDirectorySafely(String eventsPathRaw) throws IOException {
+        if (eventsPathRaw == null || eventsPathRaw.isBlank()) {
+            return;
+        }
+        Path parent = Path.of(eventsPathRaw).toAbsolutePath().normalize().getParent();
+        if (parent == null || !Files.exists(parent)) {
+            return;
+        }
+        if (!parent.startsWith(capturesDir) || parent.equals(capturesDir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(parent)) {
+            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        }
     }
 
     @Override

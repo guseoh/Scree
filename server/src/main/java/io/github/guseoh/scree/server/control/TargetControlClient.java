@@ -4,9 +4,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -16,9 +14,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Loopback-only HTTP client proxying control commands to the target Spring Boot app's
- * /internal/scree endpoints.
+ * /internal/scree endpoints without blocking DNS lookups or allowing query/fragment injection.
  */
-public final class TargetControlClient {
+public final class TargetControlClient implements AutoCloseable {
     public static final String DEFAULT_CONTROL_BASE_URL = "http://127.0.0.1:8080/internal/scree";
     private static final JsonMapper JSON = new JsonMapper();
 
@@ -52,8 +50,17 @@ public final class TargetControlClient {
         try {
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                JsonNode parsed = JSON.readTree(resp.body());
-                return new TargetStatusResult(true, base.toString(), parsed, null);
+                try {
+                    JsonNode parsed = JSON.readTree(resp.body());
+                    if (parsed == null || !parsed.isObject()) {
+                        return new TargetStatusResult(false, base.toString(), null,
+                                "Target returned non-object JSON payload.");
+                    }
+                    return new TargetStatusResult(true, base.toString(), parsed, null);
+                } catch (RuntimeException parseErr) {
+                    return new TargetStatusResult(false, base.toString(), null,
+                            "Target returned invalid JSON: " + parseErr.getMessage());
+                }
             }
             return new TargetStatusResult(false, base.toString(), null,
                     "Target returned HTTP " + resp.statusCode() + ": " + resp.body());
@@ -116,12 +123,15 @@ public final class TargetControlClient {
         if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
             throw new IllegalArgumentException("controlBaseUrl must use http or https");
         }
+        if (uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null) {
+            throw new IllegalArgumentException("controlBaseUrl must not contain userinfo, query, or fragment");
+        }
         String host = uri.getHost();
         if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("controlBaseUrl must specify a host");
         }
-        if (!isLoopbackHost(host)) {
-            throw new IllegalArgumentException("controlBaseUrl must point to a loopback address (localhost/127.0.0.1/::1)");
+        if (!isLiteralLoopbackHost(host)) {
+            throw new IllegalArgumentException("controlBaseUrl must point to a literal loopback address (localhost/127.0.0.1/::1)");
         }
         String normalized = uri.toString();
         if (normalized.endsWith("/")) {
@@ -130,19 +140,37 @@ public final class TargetControlClient {
         return URI.create(normalized);
     }
 
-    private static boolean isLoopbackHost(String host) {
+    private static boolean isLiteralLoopbackHost(String host) {
         String clean = host;
         if (clean.startsWith("[") && clean.endsWith("]")) {
             clean = clean.substring(1, clean.length() - 1);
         }
-        if ("localhost".equalsIgnoreCase(clean) || "127.0.0.1".equals(clean) || "::1".equals(clean)) {
+        if ("localhost".equalsIgnoreCase(clean) || "127.0.0.1".equals(clean)
+                || "::1".equals(clean) || "0:0:0:0:0:0:0:1".equals(clean)) {
             return true;
         }
-        try {
-            return InetAddress.getByName(clean).isLoopbackAddress();
-        } catch (UnknownHostException ignored) {
-            return false;
+        if (clean.startsWith("127.")) {
+            String[] parts = clean.split("\\.");
+            if (parts.length == 4) {
+                for (String p : parts) {
+                    try {
+                        int octet = Integer.parseInt(p);
+                        if (octet < 0 || octet > 255) {
+                            return false;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        return false;
+                    }
+                }
+                return true;
+            }
         }
+        return false;
+    }
+
+    @Override
+    public void close() {
+        httpClient.close();
     }
 
     public record TargetStatusResult(boolean connected, String controlBaseUrl, JsonNode status, String error) {}
