@@ -1,0 +1,102 @@
+package io.github.guseoh.scree.analyzer;
+
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
+import io.github.guseoh.scree.analyzer.model.CompareReport;
+import io.github.guseoh.scree.core.event.CaptureEndEvent;
+import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.HttpRequestEvent;
+import io.github.guseoh.scree.core.event.JdbcCommitEvent;
+import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
+import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
+import io.github.guseoh.scree.core.event.LeaseReleaseEvent;
+import io.github.guseoh.scree.core.event.LockPollSampleEvent;
+import io.github.guseoh.scree.core.event.LockWaitObservedEvent;
+import io.github.guseoh.scree.core.event.ScreeEvent;
+import io.github.guseoh.scree.core.event.TxBoundaryEvent;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CaptureAnalyzerAndCompareTest {
+    private static final long MS = 1_000_000L;
+
+    @Test
+    void detectsNPlusOneOsivPeakActiveLockMappingAndComparesBeforeAfter() {
+        AnalyzedCapture before = CaptureAnalyzer.analyze(buildEvents("cap-before", "before", 6, true, true), 5);
+        AnalyzedCapture after = CaptureAnalyzer.analyze(buildEvents("cap-after", "after", 1, false, false), 5);
+
+        assertEquals("COMPLETE", before.overview().completeness());
+        assertEquals(1, before.overview().peakActiveLeases());
+        assertEquals(1, before.overview().nPlusOneSuspectedLeases());
+        assertEquals(1, before.overview().osivExtendedLeases());
+        assertEquals(1, before.overview().lockWaitObservations());
+        assertEquals(1L, before.lockWaitEdges().getFirst().waiterLeaseId());
+        assertEquals("MATCHED", before.lockWaitEdges().getFirst().waiterMappingStatus());
+        assertEquals("UNMATCHED", before.lockWaitEdges().getFirst().blockerMappingStatus());
+        assertEquals(6, before.sqlHotspots().getFirst().maxPerLeaseRepeat());
+
+        assertEquals(0, after.overview().nPlusOneSuspectedLeases());
+        assertEquals(0, after.overview().osivExtendedLeases());
+        assertEquals(0, after.overview().lockWaitObservations());
+
+        CompareReport diff = CompareEngine.compare(before, after);
+        assertTrue(diff.kpiDiff().p95LeaseDurationMs().delta() < 0);
+        assertEquals(-1, diff.kpiDiff().nPlusOneSuspectedLeases().delta());
+        assertEquals(-1, diff.kpiDiff().lockWaitObservations().delta());
+        assertEquals(CompareReport.SqlDiffStatus.IMPROVED, diff.sqlDiffs().getFirst().status());
+
+        String perfetto = PerfettoExporter.export(before);
+        assertTrue(perfetto.contains("\"traceEvents\""));
+        assertTrue(perfetto.contains("Lease#1 GET /api/orders"));
+        assertTrue(perfetto.contains("JDBC_EXECUTE"));
+    }
+
+    private static List<ScreeEvent> buildEvents(String captureId, String label, int nPlusOneCount,
+                                                  boolean withOsiv, boolean withLock) {
+        List<ScreeEvent> events = new ArrayList<>();
+        long eid = 0;
+        events.add(new CaptureStartEvent(2, captureId, ++eid, "CAPTURE_START", 0, 0, 0,
+                label, List.of("test"), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                "hikari", 10, "NORMALIZED", 50, 4096, 5000));
+        events.add(new TxBoundaryEvent(2, captureId, ++eid, "TX_BOUNDARY", 1 * MS, 1 * MS, 0,
+                10, 1L, 100L, "JPA", "BEFORE_BEGIN", null, null));
+        events.add(new LeaseAcquireEvent(2, captureId, ++eid, "LEASE_ACQUIRE", 2 * MS, 12 * MS, 10 * MS,
+                10, 1L, 100L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", 42L, null));
+        events.add(new TxBoundaryEvent(2, captureId, ++eid, "TX_BOUNDARY", 13 * MS, 13 * MS, 0,
+                10, 1L, 100L, "JPA", "AFTER_BEGIN", "SUCCESS", null));
+
+        long cursor = 15 * MS;
+        for (int i = 0; i < nPlusOneCount; i++) {
+            events.add(new JdbcExecuteEvent(2, captureId, ++eid, "JDBC_EXECUTE", cursor, cursor + 10 * MS, 10 * MS,
+                    10, 1L, 100L, "hikari", 1L, "executeQuery", 1L, 100L,
+                    "aaaa1111bbbb2222", "SELECT * FROM items WHERE order_id = ?", "SELECT", "SUCCESS", null));
+            cursor += 12 * MS;
+        }
+        if (withLock) {
+            events.add(new LockPollSampleEvent(2, captureId, ++eid, "LOCK_POLL_SAMPLE", 20 * MS, 22 * MS, 2 * MS,
+                    1L, 1, "SUCCESS", null));
+            events.add(new LockWaitObservedEvent(2, captureId, ++eid, "LOCK_WAIT_OBSERVED", 20 * MS, 22 * MS, 2 * MS,
+                    1L, 42L, 99L, 101L, 102L, "trx1", "trx2", "shop", "items", "PRIMARY", "RECORD", "X", "WAITING"));
+        }
+        events.add(new JdbcCommitEvent(2, captureId, ++eid, "JDBC_COMMIT", cursor, cursor + 5 * MS, 5 * MS,
+                10, 1L, 100L, "hikari", 1L, "commit", 1L, 100L, "SUCCESS", null));
+        cursor += 5 * MS;
+        events.add(new TxBoundaryEvent(2, captureId, ++eid, "TX_BOUNDARY", cursor, cursor, 0,
+                10, 1L, 100L, "JPA", "AFTER_COMMIT", "SUCCESS", null));
+
+        if (withOsiv) {
+            cursor += 50 * MS; // connection held after commit!
+        }
+        events.add(new LeaseReleaseEvent(2, captureId, ++eid, "LEASE_RELEASE", cursor, cursor + 2 * MS, 2 * MS,
+                10, 1L, null, "hikari", 1L, "close", 1L, 100L, "SUCCESS", null));
+        long reqEnd = cursor + 4 * MS;
+        events.add(new HttpRequestEvent(2, captureId, ++eid, "HTTP_REQUEST", 0, reqEnd, reqEnd,
+                10, 1L, null, "GET", "/api/orders", 200, "SUCCESS", null));
+        events.add(new CaptureEndEvent(2, captureId, ++eid, "CAPTURE_END", reqEnd, reqEnd + MS, MS,
+                "COMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false));
+        return events;
+    }
+}
