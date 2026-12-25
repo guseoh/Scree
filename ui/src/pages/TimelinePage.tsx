@@ -30,7 +30,7 @@ export function TimelinePage({
   selectedLeaseId: number | null;
   onSelectLease: (leaseId: number) => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const live = Boolean(id && isLiveForCapture(id));
@@ -167,18 +167,15 @@ export function TimelinePage({
   return (
     <>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{t.timelineTitle}</h1>
-          <p className="page-subtitle">{t.timelineSubtitle}</p>
-        </div>
-        <div className="badge badge-muted mono-num">
-          {t.windowLabel}: {formatAxisTime(activeFrom)} → {formatAxisTime(activeTo)}
-        </div>
+        <h1 className="page-title">{locale === 'ko' ? '타임라인' : 'Timeline'}</h1>
+        <span className="mono-num" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          {formatAxisTime(activeFrom)} → {formatAxisTime(activeTo)}
+        </span>
       </div>
 
       {live && <LiveKpiStrip kpis={liveStream.kpis} connectionState={liveStream.connectionState} />}
 
-      <div className="card" style={{ padding: '11px 14px' }}>
+      <div className="control-bar">
         <div className="toolbar">
           {live && (
             <button
@@ -212,7 +209,7 @@ export function TimelinePage({
             ))}
           </select>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"
               checked={onlyContended}
@@ -221,7 +218,7 @@ export function TimelinePage({
             {t.onlyContended}
           </label>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"
               checked={showPollGaps}
@@ -229,17 +226,17 @@ export function TimelinePage({
             />
             {t.pollGapsToggle}
           </label>
+        </div>
 
-          <div className="spacer" />
-
+        <div className="toolbar">
           <button className="btn btn-sm" onClick={() => zoom(0.6)} title={t.zoomIn} aria-label={t.zoomIn}>
-            <ZoomIn size={13} /> {t.zoomIn}
+            <ZoomIn size={12} /> {t.zoomIn}
           </button>
           <button className="btn btn-sm" onClick={() => zoom(1.5)} title={t.zoomOut} aria-label={t.zoomOut}>
-            <ZoomOut size={13} /> {t.zoomOut}
+            <ZoomOut size={12} /> {t.zoomOut}
           </button>
           <button className="btn btn-sm" onClick={resetZoom} title={t.resetZoom}>
-            <RotateCcw size={13} /> {t.resetZoom}
+            <RotateCcw size={12} /> {t.resetZoom}
           </button>
         </div>
       </div>
@@ -256,41 +253,39 @@ export function TimelinePage({
         fromNanos={activeFrom}
         toNanos={activeTo}
         showPollGaps={showPollGaps}
-        height={380}
+        height={420}
         selectedLeaseId={selectedLeaseId}
         onSelectLease={onSelectLease}
         onRangeChange={applyRange}
       />
 
-      <div className="card" style={{ padding: '10px 14px' }}>
-        <div className="toolbar" style={{ fontSize: 11.5, color: 'var(--text-secondary)', gap: 16 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-wait)' }} />
-            {t.legendWait}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-exec)' }} />
-            {t.legendExec}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-residual)' }} />
-            {t.legendResidual}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-tx)' }} />
-            {t.legendTx}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-other)' }} />
-            {t.legendOther}
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span className="dot" style={{ background: 'var(--cat-lock)' }} />
-            {t.legendLock}
-          </span>
-          <div className="spacer" />
-          <span style={{ color: 'var(--text-muted)' }}>{t.timelineClickHint}</span>
-        </div>
+      <div className="timeline-legend">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-wait)' }} />
+          {t.legendWait}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-jdbc-exec)' }} />
+          {t.legendExec}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-residual)' }} />
+          {t.legendResidual}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-jdbc-tx)' }} />
+          {t.legendTx}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-jdbc-other)' }} />
+          {t.legendOther}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span className="dot" style={{ background: 'var(--cat-lock)' }} />
+          {t.legendLock}
+        </span>
+        <div className="spacer" />
+        <span>{t.timelineClickHint}</span>
       </div>
 
       {live && <LiveAlertFeed alerts={liveStream.alerts} onClear={liveStream.clearAlerts} />}

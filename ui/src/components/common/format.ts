@@ -82,23 +82,23 @@ export function resolveCanvasPalette(): CanvasPalette {
   const isLight =
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'light';
   return {
-    bgCanvas: read('--bg-canvas', isLight ? '#f4f6f8' : '#0f1419'),
-    bgGutter: read('--bg-surface', isLight ? '#ffffff' : '#161d24'),
-    gridColor: read('--border-subtle', isLight ? '#d8e0e8' : '#26323d'),
-    textMuted: read('--text-muted', isLight ? '#64748b' : '#8b9aa8'),
-    textPrimary: read('--text-primary', isLight ? '#141c24' : '#e6edf3'),
-    accentPrimary: read('--accent-primary', isLight ? '#0f766e' : '#2dd4bf'),
-    accentPrimaryDim: read('--accent-primary-dim', isLight ? 'rgba(15, 118, 110, 0.14)' : 'rgba(45, 212, 191, 0.18)'),
-    catJdbcExec: read('--cat-jdbc-exec', isLight ? '#0d9488' : '#2dd4bf'),
+    bgCanvas: read('--bg-canvas', isLight ? '#fafafa' : '#09090b'),
+    bgGutter: read('--bg-surface', isLight ? '#ffffff' : '#111113'),
+    gridColor: read('--border-subtle', isLight ? '#e4e4e7' : '#222226'),
+    textMuted: read('--text-muted', '#71717a'),
+    textPrimary: read('--text-primary', isLight ? '#09090b' : '#f4f4f5'),
+    accentPrimary: read('--accent-primary', isLight ? '#18181b' : '#f4f4f5'),
+    accentPrimaryDim: read('--accent-primary-dim', isLight ? 'rgba(24, 24, 27, 0.08)' : 'rgba(244, 244, 245, 0.1)'),
+    catJdbcExec: read('--cat-jdbc-exec', isLight ? '#10b981' : '#34d399'),
     catJdbcTx: read('--cat-jdbc-tx', isLight ? '#7c3aed' : '#a78bfa'),
-    catJdbcOther: read('--cat-jdbc-other', '#64748b'),
+    catJdbcOther: read('--cat-jdbc-other', '#71717a'),
     catResidual: read('--cat-residual', isLight ? '#ea580c' : '#fb923c'),
     catWait: read('--cat-wait', isLight ? '#ca8a04' : '#facc15'),
     catLock: read('--cat-lock', isLight ? '#dc2626' : '#f87171'),
     catError: read('--cat-error', isLight ? '#dc2626' : '#f87171'),
-    catUnknown: read('--cat-unknown', isLight ? '#64748b' : '#475569'),
-    hatchBg: isLight ? 'rgba(100, 116, 139, 0.18)' : 'rgba(71, 85, 105, 0.28)',
-    hatchStroke: isLight ? 'rgba(71, 85, 105, 0.38)' : 'rgba(148, 163, 184, 0.45)',
+    catUnknown: read('--cat-unknown', isLight ? '#71717a' : '#52525b'),
+    hatchBg: isLight ? 'rgba(113, 113, 122, 0.12)' : 'rgba(82, 82, 91, 0.22)',
+    hatchStroke: isLight ? 'rgba(113, 113, 122, 0.35)' : 'rgba(161, 161, 170, 0.35)',
   };
 }
 

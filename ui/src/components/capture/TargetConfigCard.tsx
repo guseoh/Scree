@@ -1,18 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Plug, RefreshCw } from 'lucide-react';
+import { Copy, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { TargetStatusResponse } from '../../types/scree';
+
+const SPRING_SETUP_SNIPPET = `# application-scree.properties
+scree.control.enabled=true
+scree.captures.dir=\${user.home}/.scree/captures
+scree.lock-polling.enabled=true`;
 
 export function TargetConfigCard({
   target,
   saving,
   onSave,
+  onCopySnippet,
 }: {
   target?: TargetStatusResponse;
   saving: boolean;
   onSave: (controlBaseUrl: string) => void;
+  onCopySnippet: (snippet: string) => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [controlUrlDraft, setControlUrlDraft] = useState('http://127.0.0.1:8080/internal/scree');
   const [isUrlDirty, setIsUrlDirty] = useState(false);
 
@@ -30,27 +37,11 @@ export function TargetConfigCard({
   };
 
   return (
-    <div className="card">
-      <div className="card-title">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-          <Plug size={15} style={{ color: 'var(--accent-primary)' }} />
-          {t.targetCardTitle}
-        </span>
-        <span className={`badge ${target?.connected ? 'badge-ok' : 'badge-warn'}`}>
-          <span
-            className="dot"
-            style={{ background: target?.connected ? 'var(--status-live)' : 'var(--status-warn)' }}
-          />
-          {target?.connected
-            ? t.connectedWith(target.status?.appName ?? 'spring-boot-app')
-            : t.disconnectedBadge}
-        </span>
-      </div>
-
-      <div className="toolbar" style={{ marginBottom: 12 }}>
+    <div className="control-drawer">
+      <div className="toolbar">
         <input
           className="input mono"
-          style={{ flex: 1, minWidth: 260 }}
+          style={{ flex: 1, minWidth: 240 }}
           value={controlUrlDraft}
           onChange={(e) => {
             setIsUrlDirty(true);
@@ -63,48 +54,50 @@ export function TargetConfigCard({
           placeholder={t.targetUrlPlaceholder}
         />
         <button className="btn" onClick={handleSave} disabled={saving || !controlUrlDraft.trim()}>
-          <RefreshCw size={13} />
+          <RefreshCw size={12} />
           {saving ? t.testingConn : t.saveAndTest}
         </button>
       </div>
 
       {target?.connected ? (
-        <div className="grid-kpis" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-          <div className="kpi-card subtle">
-            <span className="kpi-label">{t.stateLabel}</span>
-            <span className="kpi-value" style={{ fontSize: 15 }}>
-              {target.status?.state ?? 'IDLE'}
-            </span>
-          </div>
-          <div className="kpi-card subtle">
-            <span className="kpi-label">{t.poolLabel}</span>
-            <span className="kpi-value" style={{ fontSize: 15 }}>
-              {target.status?.poolName ?? '—'}
-            </span>
-          </div>
-          <div className="kpi-card subtle">
-            <span className="kpi-label">{t.activeMaxLabel}</span>
-            <span className="kpi-value" style={{ fontSize: 15 }}>
-              {`${target.status?.activeConnections ?? '—'} / ${target.status?.maxPoolSize ?? '—'}`}
-            </span>
-          </div>
-          <div className="kpi-card subtle">
-            <span className="kpi-label">{t.pendingThreadsLabel}</span>
-            <span className="kpi-value" style={{ fontSize: 15 }}>
-              {target.status?.pendingThreads ?? '—'}
-            </span>
-          </div>
+        <div className="meta-strip" style={{ background: 'var(--bg-canvas)' }}>
+          <span className="meta-strip-item">
+            <span className="meta-strip-label">{t.stateLabel}</span>
+            <strong className="mono">{target.status?.state ?? 'IDLE'}</strong>
+          </span>
+          <span className="meta-strip-item">
+            <span className="meta-strip-label">{t.poolLabel}</span>
+            <strong className="mono">{target.status?.poolName ?? '—'}</strong>
+          </span>
+          <span className="meta-strip-item">
+            <span className="meta-strip-label">{t.activeMaxLabel}</span>
+            <strong className="mono-num">
+              {target.status?.activeConnections ?? '—'} / {target.status?.maxPoolSize ?? '—'}
+            </strong>
+          </span>
+          <span className="meta-strip-item">
+            <span className="meta-strip-label">{t.pendingThreadsLabel}</span>
+            <strong className="mono-num">{target.status?.pendingThreads ?? '—'}</strong>
+          </span>
         </div>
       ) : (
-        <div className="banner banner-info" style={{ fontSize: 12 }}>
-          <span>
-            {t.offlineHelp}
-            {target?.error && (
-              <span className="mono" style={{ display: 'block', marginTop: 4, color: 'var(--text-muted)', fontSize: 11 }}>
-                {target.error}
-              </span>
-            )}
-          </span>
+        <div className="code-snippet-wrap">
+          <div className="code-snippet-head">
+            <span>
+              {locale === 'ko'
+                ? 'Spring Boot 로컬 프로파일 설정 (scree-spring-boot-starter)'
+                : 'Spring Boot local profile setup (scree-spring-boot-starter)'}
+            </span>
+            <button className="btn btn-sm" onClick={() => onCopySnippet(SPRING_SETUP_SNIPPET)}>
+              <Copy size={11} /> {t.copySnippet}
+            </button>
+          </div>
+          <pre className="code-snippet">{SPRING_SETUP_SNIPPET}</pre>
+          {target?.error && (
+            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {target.error}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Info, Play, Radio, Square } from 'lucide-react';
+import { ChevronDown, ChevronUp, Play, Square } from 'lucide-react';
 import type { StartCapturePayload } from '../../api/client';
 import { useI18n } from '../../i18n';
 
@@ -18,13 +18,14 @@ export function CaptureLauncherCard({
   onStart: (payload: StartCapturePayload) => void;
   onStop: () => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [label, setLabel] = useState('checkout-load');
   const [tagsInput, setTagsInput] = useState('k6,baseline');
   const [durationPreset, setDurationPreset] = useState<string>('30');
   const [sqlMode, setSqlMode] = useState<'NORMALIZED' | 'HASH_ONLY' | 'OFF'>('NORMALIZED');
   const [lockEnabled, setLockEnabled] = useState(true);
   const [lockIntervalDraft, setLockIntervalDraft] = useState('50');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const commitLockInterval = (): number => {
     const parsed = Number.parseInt(lockIntervalDraft, 10);
@@ -48,16 +49,9 @@ export function CaptureLauncherCard({
   };
 
   return (
-    <div className="card">
-      <div className="card-title">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-          <Radio size={15} style={{ color: 'var(--accent-primary)' }} />
-          {t.launcherTitle}
-        </span>
-      </div>
-
-      <div className="form-grid">
-        <div className="field">
+    <div className="control-drawer">
+      <div className="toolbar" style={{ alignItems: 'flex-end' }}>
+        <div className="field" style={{ flex: '1 1 200px' }}>
           <label htmlFor="cap-label">{t.labelField}</label>
           <input
             id="cap-label"
@@ -66,16 +60,8 @@ export function CaptureLauncherCard({
             onChange={(e) => setLabel(e.target.value)}
           />
         </div>
-        <div className="field">
-          <label htmlFor="cap-tags">{t.tagsField}</label>
-          <input
-            id="cap-tags"
-            className="input"
-            value={tagsInput}
-            onChange={(e) => setTagsInput(e.target.value)}
-          />
-        </div>
-        <div className="field">
+
+        <div className="field" style={{ width: 130 }}>
           <label htmlFor="cap-duration">{t.durationField}</label>
           <select
             id="cap-duration"
@@ -89,55 +75,19 @@ export function CaptureLauncherCard({
             <option value="manual">{t.durManual}</option>
           </select>
         </div>
-        <div className="field">
-          <label htmlFor="cap-sql-mode">{t.sqlModeField}</label>
-          <select
-            id="cap-sql-mode"
-            className="select"
-            value={sqlMode}
-            onChange={(e) => setSqlMode(e.target.value as 'NORMALIZED' | 'HASH_ONLY' | 'OFF')}
-          >
-            <option value="NORMALIZED">{t.sqlModeNorm}</option>
-            <option value="HASH_ONLY">{t.sqlModeHash}</option>
-            <option value="OFF">{t.sqlModeOff}</option>
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="cap-lock-interval">{t.lockPollField}</label>
-          <div className="lock-poll-control">
-            <input
-              type="checkbox"
-              checked={lockEnabled}
-              onChange={(e) => setLockEnabled(e.target.checked)}
-              aria-label={t.lockPollField}
-            />
-            <input
-              id="cap-lock-interval"
-              type="number"
-              min={20}
-              max={500}
-              className="input mono-num"
-              value={lockIntervalDraft}
-              onChange={(e) => setLockIntervalDraft(e.target.value)}
-              onBlur={commitLockInterval}
-              disabled={!lockEnabled}
-            />
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              ms
-            </span>
-          </div>
-        </div>
-      </div>
 
-      <div className="card-footer">
-        <span className="helper-hint">
-          <Info size={13} />
-          {connected ? t.launcherReadyHint : t.launcherOfflineHint}
-        </span>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => setShowAdvanced((v) => !v)}
+        >
+          {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          {locale === 'ko' ? '고급 옵션' : 'Advanced'}
+        </button>
 
         {isCapturing ? (
           <button className="btn btn-danger" onClick={onStop} disabled={stopping}>
-            <Square size={13} /> {t.stopAndAnalyzeBtn}
+            <Square size={12} /> {t.stopAndAnalyzeBtn}
           </button>
         ) : (
           <button
@@ -146,10 +96,62 @@ export function CaptureLauncherCard({
             disabled={!connected || starting}
             title={connected ? t.startCaptureBtn : t.launcherOfflineHint}
           >
-            <Play size={13} /> {t.startCaptureBtn}
+            <Play size={12} /> {t.startCaptureBtn}
           </button>
         )}
       </div>
+
+      {showAdvanced && (
+        <div className="form-grid" style={{ paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="field">
+            <label htmlFor="cap-tags">{t.tagsField}</label>
+            <input
+              id="cap-tags"
+              className="input"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="cap-sql-mode">{t.sqlModeField}</label>
+            <select
+              id="cap-sql-mode"
+              className="select"
+              value={sqlMode}
+              onChange={(e) => setSqlMode(e.target.value as 'NORMALIZED' | 'HASH_ONLY' | 'OFF')}
+            >
+              <option value="NORMALIZED">{t.sqlModeNorm}</option>
+              <option value="HASH_ONLY">{t.sqlModeHash}</option>
+              <option value="OFF">{t.sqlModeOff}</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="cap-lock-interval">{t.lockPollField}</label>
+            <div className="lock-poll-control">
+              <input
+                type="checkbox"
+                checked={lockEnabled}
+                onChange={(e) => setLockEnabled(e.target.checked)}
+                aria-label={t.lockPollField}
+              />
+              <input
+                id="cap-lock-interval"
+                type="number"
+                min={20}
+                max={500}
+                className="input mono-num"
+                value={lockIntervalDraft}
+                onChange={(e) => setLockIntervalDraft(e.target.value)}
+                onBlur={commitLockInterval}
+                disabled={!lockEnabled}
+              />
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                ms
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

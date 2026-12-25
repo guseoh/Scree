@@ -5,6 +5,8 @@ import { useI18n } from '../../i18n';
 import { AttributionPill, ErrorBanner } from '../common/CommonBadges';
 import { categoryColor, formatNanosAsMs, formatPercent } from '../common/format';
 
+type DrawerTab = 'ops' | 'slices' | 'locks';
+
 export function InspectorDrawer({
   captureId,
   leaseId,
@@ -18,8 +20,9 @@ export function InspectorDrawer({
   onClose: () => void;
   onSelectLease: (id: number) => void;
 }) {
-  const { t, catLabel } = useI18n();
-  const [width, setWidth] = useState(440);
+  const { locale, t, catLabel } = useI18n();
+  const [width, setWidth] = useState(420);
+  const [tab, setTab] = useState<DrawerTab>('ops');
   const [showAllSlices, setShowAllSlices] = useState(false);
   const resizeState = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
@@ -27,6 +30,7 @@ export function InspectorDrawer({
 
   useEffect(() => {
     setShowAllSlices(false);
+    setTab('ops');
   }, [leaseId, captureId]);
 
   if (leaseId === null) return null;
@@ -73,19 +77,111 @@ export function InspectorDrawer({
       />
       <div className="drawer-header">
         <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }} className="mono-num">
+          <div style={{ fontWeight: 700, fontSize: 14 }} className="mono-num">
             Lease #{leaseId}
+            {d?.mysqlConnectionId !== null && d?.mysqlConnectionId !== undefined && (
+              <span style={{ color: 'var(--text-muted)', fontWeight: 500, marginLeft: 8, fontSize: 12 }}>
+                Conn #{d.mysqlConnectionId}
+              </span>
+            )}
           </div>
           {d?.routeTemplate && (
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }} className="mono">
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }} className="mono">
               {d.routeTemplate}
             </div>
           )}
         </div>
-        <button className="btn btn-sm" onClick={onClose} aria-label={t.close}>
-          <X size={13} />
+        <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label={t.close}>
+          <X size={14} />
         </button>
       </div>
+
+      {!isLive && d && (
+        <div className="drawer-summary">
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <span className={`badge ${d.leaseStatus === 'CLOSED' ? 'badge-ok' : 'badge-warn'}`}>
+              {d.leaseStatus}
+            </span>
+            {d.hasLockWait && <span className="badge badge-error">LOCK WAIT</span>}
+            {d.osivExtended && <span className="badge badge-warn">OSIV</span>}
+            {d.hasOverlappingEvents && <span className="badge badge-warn">OVERLAP</span>}
+            {!d.slicesExactMatch && <span className="badge badge-error">{t.sumMismatch}</span>}
+          </div>
+
+          <div className="toolbar" style={{ fontSize: 11.5, color: 'var(--text-secondary)', gap: 14 }}>
+            <span>
+              <span style={{ color: 'var(--text-muted)' }}>{t.legendWait}</span>{' '}
+              <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
+                {formatNanosAsMs(d.acquireWaitNanos)}
+              </strong>
+            </span>
+            <span>
+              <span style={{ color: 'var(--text-muted)' }}>{t.colDuration}</span>{' '}
+              <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
+                {formatNanosAsMs(d.durationNanos)}
+              </strong>
+            </span>
+            {d.transaction && (
+              <span className="mono-num" style={{ color: 'var(--text-muted)' }}>
+                TX #{d.transaction.transactionId} ({d.transaction.managerType} · {d.transaction.outcome})
+              </span>
+            )}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              height: 10,
+              borderRadius: 4,
+              overflow: 'hidden',
+              background: 'var(--border-subtle)',
+            }}
+          >
+            {d.slices.map((s) => {
+              const ratio = d.durationNanos > 0 ? s.durationNanos / d.durationNanos : 0;
+              return (
+                <div
+                  key={s.sliceOrder}
+                  style={{
+                    width: `${Math.max(ratio * 100, 0)}%`,
+                    background: categoryColor(s.attribution),
+                  }}
+                  title={`${catLabel(s.attribution)}: ${formatNanosAsMs(s.durationNanos)} (${formatPercent(ratio)})`}
+                />
+              );
+            })}
+          </div>
+
+          <div className="tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={tab === 'ops'}
+              className={`tab-btn ${tab === 'ops' ? 'active' : ''}`}
+              onClick={() => setTab('ops')}
+            >
+              {locale === 'ko' ? `SQL · 호출 (${d.operations.length})` : `SQL / Ops (${d.operations.length})`}
+            </button>
+            <button
+              role="tab"
+              aria-selected={tab === 'slices'}
+              className={`tab-btn ${tab === 'slices' ? 'active' : ''}`}
+              onClick={() => setTab('slices')}
+            >
+              {locale === 'ko' ? `시간 구간 (${d.slices.length})` : `Slices (${d.slices.length})`}
+            </button>
+            {d.lockWaitEdges.length > 0 && (
+              <button
+                role="tab"
+                aria-selected={tab === 'locks'}
+                className={`tab-btn ${tab === 'locks' ? 'active' : ''}`}
+                onClick={() => setTab('locks')}
+              >
+                {locale === 'ko' ? `락 근거 (${d.lockWaitEdges.length})` : `Locks (${d.lockWaitEdges.length})`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="drawer-body">
         {isLive && (
@@ -98,196 +194,121 @@ export function InspectorDrawer({
         )}
         {!isLive && detailQuery.error && <ErrorBanner error={detailQuery.error} />}
 
-        {!isLive && d && (
+        {!isLive && d && tab === 'ops' && (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t.colMethod}</th>
+                  <th>{t.colSqlInfo}</th>
+                  <th style={{ textAlign: 'right' }}>{t.colDuration}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.operations.map((op) => (
+                  <tr key={op.eventId}>
+                    <td className="mono" style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                      {op.jdbcMethod}
+                    </td>
+                    <td>
+                      {op.sqlTemplate ? (
+                        <code className="sql-code">{op.sqlTemplate}</code>
+                      ) : op.sqlFingerprint ? (
+                        <code className="sql-code">{op.sqlFingerprint}</code>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>{op.outcome}</span>
+                      )}
+                      {op.errorClass && (
+                        <div style={{ color: 'var(--status-error)', fontSize: 11 }}>{op.errorClass}</div>
+                      )}
+                    </td>
+                    <td className="mono-num" style={{ textAlign: 'right' }}>
+                      {formatNanosAsMs(op.durationNanos)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {!isLive && d && tab === 'slices' && (
           <>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              <span className={`badge ${d.leaseStatus === 'CLOSED' ? 'badge-ok' : 'badge-warn'}`}>
-                {d.leaseStatus}
-              </span>
-              {d.mysqlConnectionId !== null && (
-                <span className="badge badge-muted mono-num">Conn #{d.mysqlConnectionId}</span>
-              )}
-              {d.osivExtended && <span className="badge badge-warn">OSIV EXTENDED</span>}
-              {d.hasLockWait && <span className="badge badge-error">LOCK WAIT</span>}
-              {d.hasOverlappingEvents && <span className="badge badge-warn">OVERLAP → UNKNOWN</span>}
-              <span className={`badge ${d.slicesExactMatch ? 'badge-ok' : 'badge-error'}`}>
-                {d.slicesExactMatch ? t.sumExact : t.sumMismatch}
-              </span>
-            </div>
-
-            <div className="grid-kpis" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <div className="kpi-card subtle">
-                <span className="kpi-label">{t.legendWait}</span>
-                <span className="kpi-value" style={{ fontSize: 16 }}>
-                  {formatNanosAsMs(d.acquireWaitNanos)}
-                </span>
-              </div>
-              <div className="kpi-card subtle">
-                <span className="kpi-label">{t.colDuration}</span>
-                <span className="kpi-value" style={{ fontSize: 16 }}>
-                  {formatNanosAsMs(d.durationNanos)}
-                </span>
-              </div>
-            </div>
-
-            {d.transaction && (
-              <div className="card" style={{ padding: 11 }}>
-                <div className="card-title" style={{ marginBottom: 6 }}>
-                  <span>{t.txLabel(d.transaction.transactionId)}</span>
-                  <span className="badge badge-muted">{d.transaction.outcome}</span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }} className="mono-num">
-                  {d.transaction.managerType} · {formatNanosAsMs(d.transaction.durationNanos)}
-                  {d.transaction.ambiguous ? ' · AMBIGUOUS' : ''}
-                </div>
+            {d.slices.length > 30 && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button className="btn btn-sm" onClick={() => setShowAllSlices((prev) => !prev)}>
+                  {showAllSlices ? t.showFirst30 : t.showAllSlices(d.slices.length)}
+                </button>
               </div>
             )}
-
-            <div>
-              <div className="card-title">
-                <span>{t.slicesTitle(d.slices.length)}</span>
-                {d.slices.length > 30 && (
-                  <button
-                    className="btn btn-sm"
-                    onClick={() => setShowAllSlices((prev) => !prev)}
-                  >
-                    {showAllSlices ? t.showFirst30 : t.showAllSlices(d.slices.length)}
-                  </button>
-                )}
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  height: 14,
-                  borderRadius: 5,
-                  overflow: 'hidden',
-                  border: '1px solid var(--border-subtle)',
-                  marginBottom: 8,
-                }}
-              >
-                {d.slices.map((s) => {
-                  const ratio = d.durationNanos > 0 ? s.durationNanos / d.durationNanos : 0;
-                  return (
-                    <div
-                      key={s.sliceOrder}
-                      style={{
-                        width: `${Math.max(ratio * 100, 0)}%`,
-                        background: categoryColor(s.attribution),
-                      }}
-                      title={`${catLabel(s.attribution)}: ${formatNanosAsMs(s.durationNanos)} (${formatPercent(ratio)})`}
-                    />
-                  );
-                })}
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{t.colCategory}</th>
-                      <th>{t.colStart}</th>
-                      <th>{t.colDuration}</th>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>{t.colCategory}</th>
+                    <th>{t.colStart}</th>
+                    <th style={{ textAlign: 'right' }}>{t.colDuration}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSlices.map((s) => (
+                    <tr key={s.sliceOrder}>
+                      <td>
+                        <AttributionPill category={s.attribution} />
+                      </td>
+                      <td className="mono-num">{formatNanosAsMs(s.startOffsetNanos)}</td>
+                      <td className="mono-num" style={{ textAlign: 'right' }}>
+                        {formatNanosAsMs(s.durationNanos)}
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {visibleSlices.map((s) => (
-                      <tr key={s.sliceOrder}>
-                        <td>
-                          <AttributionPill category={s.attribution} />
-                        </td>
-                        <td className="mono-num">{formatNanosAsMs(s.startOffsetNanos)}</td>
-                        <td className="mono-num">{formatNanosAsMs(s.durationNanos)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {d.lockWaitEdges.length > 0 && (
-              <div>
-                <div className="card-title">{t.lockEvidenceTitle(d.lockWaitEdges.length)}</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {d.lockWaitEdges.map((edge) => (
-                    <div
-                      key={edge.edgeId}
-                      style={{
-                        padding: 9,
-                        borderRadius: 8,
-                        border: '1px solid rgba(248, 113, 113, 0.4)',
-                        background: 'var(--bg-canvas)',
-                        fontSize: 11.5,
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                        <span className="mono-num">
-                          Waiter:{' '}
-                          {edge.waiterLeaseId !== null ? (
-                            <button className="link-btn" onClick={() => onSelectLease(edge.waiterLeaseId!)}>
-                              Lease #{edge.waiterLeaseId}
-                            </button>
-                          ) : (
-                            `Conn #${edge.waiterConnId} (${edge.waiterMappingStatus})`
-                          )}
-                        </span>
-                        <span className="mono-num">
-                          Blocker:{' '}
-                          {edge.blockerLeaseId !== null ? (
-                            <button className="link-btn" onClick={() => onSelectLease(edge.blockerLeaseId!)}>
-                              Lease #{edge.blockerLeaseId}
-                            </button>
-                          ) : (
-                            `Conn #${edge.blockerConnId} (${edge.blockerMappingStatus})`
-                          )}
-                        </span>
-                      </div>
-                      <div style={{ color: 'var(--text-muted)', marginTop: 4 }} className="mono">
-                        {edge.lockTable ?? '—'}.{edge.lockIndex ?? '—'} · {edge.lockType ?? ''} · {edge.lockMode ?? ''}
-                      </div>
-                    </div>
                   ))}
-                </div>
-              </div>
-            )}
-
-            <div>
-              <div className="card-title">{t.jdbcOpsTitle(d.operations.length)}</div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{t.colMethod}</th>
-                      <th>{t.colSqlInfo}</th>
-                      <th>{t.colDuration}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.operations.map((op) => (
-                      <tr key={op.eventId}>
-                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                          {op.jdbcMethod}
-                        </td>
-                        <td>
-                          {op.sqlTemplate ? (
-                            <code className="sql-code">{op.sqlTemplate}</code>
-                          ) : op.sqlFingerprint ? (
-                            <code className="sql-code">{op.sqlFingerprint}</code>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)' }}>{op.outcome}</span>
-                          )}
-                          {op.errorClass && (
-                            <div style={{ color: 'var(--status-error)', fontSize: 11 }}>{op.errorClass}</div>
-                          )}
-                        </td>
-                        <td className="mono-num" style={{ whiteSpace: 'nowrap' }}>
-                          {formatNanosAsMs(op.durationNanos)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                </tbody>
+              </table>
             </div>
           </>
+        )}
+
+        {!isLive && d && tab === 'locks' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {d.lockWaitEdges.map((edge) => (
+              <div
+                key={edge.edgeId}
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  border: '1px solid rgba(248, 113, 113, 0.3)',
+                  background: 'var(--bg-canvas)',
+                  fontSize: 11.5,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="mono-num">
+                    Waiter:{' '}
+                    {edge.waiterLeaseId !== null ? (
+                      <button className="link-btn" onClick={() => onSelectLease(edge.waiterLeaseId!)}>
+                        Lease #{edge.waiterLeaseId}
+                      </button>
+                    ) : (
+                      `Conn #${edge.waiterConnId}`
+                    )}
+                  </span>
+                  <span className="mono-num">
+                    Blocker:{' '}
+                    {edge.blockerLeaseId !== null ? (
+                      <button className="link-btn" onClick={() => onSelectLease(edge.blockerLeaseId!)}>
+                        Lease #{edge.blockerLeaseId}
+                      </button>
+                    ) : (
+                      `Conn #${edge.blockerConnId}`
+                    )}
+                  </span>
+                </div>
+                <div style={{ color: 'var(--text-muted)', marginTop: 4 }} className="mono">
+                  {edge.lockTable ?? '—'}.{edge.lockIndex ?? '—'} · {edge.lockMode ?? edge.lockType ?? ''}
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </aside>

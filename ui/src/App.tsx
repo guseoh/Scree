@@ -56,8 +56,12 @@ function AppShell() {
   }, [routeCaptureId, selectedCaptureId]);
 
   useEffect(() => {
+    if (!routeCaptureId) {
+      setInspectorTarget(null);
+      return;
+    }
     setInspectorTarget((prev) => (prev && prev.captureId !== activeCaptureId ? null : prev));
-  }, [activeCaptureId]);
+  }, [activeCaptureId, routeCaptureId]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);

@@ -25,7 +25,7 @@ function KpiDeltaCard({
   return (
     <div className="kpi-card">
       <span className="kpi-label">{label}</span>
-      <span className="kpi-value" style={{ fontSize: 19, color }}>
+      <span className="kpi-value" style={{ fontSize: 18, color }}>
         {deltaText}
       </span>
       <span className="kpi-sub">
@@ -42,7 +42,7 @@ export function ComparePage({
   onSeedDemo?: () => void;
   seedingDemo?: boolean;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const capturesQuery = useCaptures();
   const captures = capturesQuery.data ?? [];
@@ -80,55 +80,58 @@ export function ComparePage({
   return (
     <>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{t.compareTitle}</h1>
-          <p className="page-subtitle">{t.compareSubtitle}</p>
-        </div>
-        {hasTwoCaptures && (
-          <button className="btn btn-sm" onClick={handleSwap} disabled={!baseId || !targetId}>
-            <ArrowLeftRight size={13} /> {t.swapBtn}
-          </button>
-        )}
+        <h1 className="page-title">{locale === 'ko' ? '전후 비교' : 'Compare'}</h1>
       </div>
 
-      <div className="card">
-        <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-          <div className="field">
-            <label htmlFor="cmp-base">{t.baseSelectLabel}</label>
-            <select
-              id="cmp-base"
-              className="select"
-              value={baseId}
-              onChange={(e) => updateParam('base', e.target.value)}
-            >
-              <option value="" disabled>
-                {t.selectBaseOption}
+      <div className="control-bar">
+        <div className="toolbar" style={{ flex: 1, minWidth: 260 }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Before</span>
+          <select
+            id="cmp-base"
+            className="select"
+            style={{ flex: 1, minWidth: 160 }}
+            aria-label={t.baseSelectLabel}
+            value={baseId}
+            onChange={(e) => updateParam('base', e.target.value)}
+          >
+            <option value="" disabled>
+              {t.selectBaseOption}
+            </option>
+            {captures.map((c) => (
+              <option key={c.captureId} value={c.captureId}>
+                {c.label}
               </option>
-              {captures.map((c) => (
-                <option key={c.captureId} value={c.captureId}>
-                  {c.label} ({c.captureId.slice(0, 15)}) [{c.completeness}]
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="cmp-target">{t.targetSelectLabel}</label>
-            <select
-              id="cmp-target"
-              className="select"
-              value={targetId}
-              onChange={(e) => updateParam('target', e.target.value)}
-            >
-              <option value="" disabled>
-                {t.selectTargetOption}
+            ))}
+          </select>
+
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={handleSwap}
+            disabled={!baseId || !targetId}
+            title={t.swapBtn}
+            aria-label={t.swapBtn}
+          >
+            <ArrowLeftRight size={14} />
+          </button>
+
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>After</span>
+          <select
+            id="cmp-target"
+            className="select"
+            style={{ flex: 1, minWidth: 160 }}
+            aria-label={t.targetSelectLabel}
+            value={targetId}
+            onChange={(e) => updateParam('target', e.target.value)}
+          >
+            <option value="" disabled>
+              {t.selectTargetOption}
+            </option>
+            {captures.map((c) => (
+              <option key={c.captureId} value={c.captureId}>
+                {c.label}
               </option>
-              {captures.map((c) => (
-                <option key={c.captureId} value={c.captureId}>
-                  {c.label} ({c.captureId.slice(0, 15)}) [{c.completeness}]
-                </option>
-              ))}
-            </select>
-          </div>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -141,7 +144,7 @@ export function ComparePage({
             {onSeedDemo && (
               <div className="empty-state-actions">
                 <button className="btn btn-primary" onClick={onSeedDemo} disabled={seedingDemo}>
-                  <Sparkles size={14} />
+                  <Sparkles size={13} />
                   {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
                 </button>
               </div>
@@ -215,16 +218,14 @@ export function ComparePage({
 
             <div className="card">
               <div className="card-title">{t.attrCompareTitle}</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {(['base', 'target'] as const).map((side) => (
                   <div key={side}>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 5, fontWeight: 600 }}>
-                      {side === 'base'
-                        ? `${t.baseSelectLabel}: ${report.base.label}`
-                        : `${t.targetSelectLabel}: ${report.target.label}`}
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                      {side === 'base' ? `Before · ${report.base.label}` : `After · ${report.target.label}`}
                     </div>
                     <AttributionBar
-                      height={24}
+                      height={20}
                       ariaLabel={`${side} attribution stacked bar`}
                       segments={report.attributionDiff.map((a) => ({
                         category: a.category,
