@@ -605,18 +605,24 @@ class TestbedMysqlTest {
     }
 
     private static ConfigurableApplicationContext startDynamicAppWithOsiv(Path capturesDir, boolean osiv, int poolSize) {
-        List<String> properties = List.of(
-                "server.port=0", "server.address=127.0.0.1", "server.tomcat.threads.max=2",
-                "server.tomcat.threads.min-spare=1", "spring.main.banner-mode=off", "spring.sql.init.mode=always",
-                "spring.datasource.url=" + MYSQL.getJdbcUrl(), "spring.datasource.username=" + MYSQL.getUsername(),
-                "spring.datasource.password=" + MYSQL.getPassword(),
-                "spring.datasource.hikari.maximum-pool-size=" + poolSize,
-                "spring.jpa.open-in-view=" + osiv,
-                "server.error.include-message=always",
-                "server.error.include-exception=true",
-                "scree.control.enabled=true",
-                "scree.captures.dir=" + capturesDir);
-        return new SpringApplicationBuilder(TestbedApplication.class).properties(properties.toArray(String[]::new)).run();
+        // Use command-line args so they override application.properties defaults
+        // (SpringApplicationBuilder.properties() sets lowest-precedence defaultProperties).
+        String[] args = {
+                "--server.port=0",
+                "--server.address=127.0.0.1",
+                "--server.tomcat.threads.max=2",
+                "--server.tomcat.threads.min-spare=1",
+                "--spring.main.banner-mode=off",
+                "--spring.sql.init.mode=always",
+                "--spring.datasource.url=" + MYSQL.getJdbcUrl(),
+                "--spring.datasource.username=" + MYSQL.getUsername(),
+                "--spring.datasource.password=" + MYSQL.getPassword(),
+                "--spring.datasource.hikari.maximum-pool-size=" + poolSize,
+                "--spring.jpa.open-in-view=" + osiv,
+                "--scree.control.enabled=true",
+                "--scree.captures.dir=" + capturesDir
+        };
+        return new SpringApplicationBuilder(TestbedApplication.class).run(args);
     }
 
     private static void ensureLockTestRow(int id) throws SQLException {
