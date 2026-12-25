@@ -55,7 +55,7 @@ scree.lock-polling.enabled=true
    Set-Location C:\Users\guseo\IdeaProjects\Scree
    .\gradlew.bat --no-daemon :server:runServer
    ```
-   브라우저에서 `http://127.0.0.1:4317` 접속 → `Target Connected · pawcycle-backend` 확인.
+   브라우저에서 `http://127.0.0.1:19420` 접속 → `Target Connected · pawcycle-backend` 확인.
 3. **Before 캡처 (튜닝 전)**:
    - k6 부하(Catalog 목록 또는 Checkout 주문 생성) 실행 중 UI에서 **Start Capture** (`label=checkout-before`, `duration=30s`, `SQL Mode=NORMALIZED`, `Lock Poll=50ms`).
    - Live Mode에서 실시간 `Active / Max Pool`, `Recent Acquire P95`, `Lock Waits Δ`, 자동 스크롤 타임라인 및 알림(`N_PLUS_ONE_DETECTED`, `LOCK_SPIKE`) 관찰.

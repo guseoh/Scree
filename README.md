@@ -10,70 +10,135 @@
 <p align="center">
   <a href="https://github.com/guseoh/Scree/actions/workflows/ci.yml"><img src="https://github.com/guseoh/Scree/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/Java-25-536b75" alt="Java 25">
-  <img src="https://img.shields.io/badge/status-early%20development-64748b" alt="Early development">
+  <img src="https://img.shields.io/badge/Spring%20Boot-4.1-478458" alt="Spring Boot 4.1">
+  <img src="https://img.shields.io/badge/MySQL-8.4-4479a1" alt="MySQL 8.4">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b" alt="Apache 2.0 License"></a>
 </p>
 
 <p align="center">
-  <a href="README.ko.md">한국어</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/development/ROADMAP.md">Roadmap</a>
+  <a href="README.ko.md">한국어</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/development/ROADMAP.md">Roadmap</a> · <a href="results/phase-06.md">Benchmarks</a>
 </p>
 
-Scree is a lightweight JDBC connection profiler in development for Spring and MySQL. It is designed for short captures during local load tests, connecting individual connection leases with requests, transactions, JDBC calls and observed database lock contention.
-
-> **Early development.** JDBC lease capture is verified in the bundled Spring Boot, HikariCP and MySQL 8.4 Testbed.
+Scree is a local, standalone **real-time JDBC & JPA connection profiler** for Spring Boot, HikariCP, and MySQL 8.4. Designed for short capture windows during local or isolated load tests, it connects each connection lease to HTTP requests, Spring transactions (JDBC / JPA / OSIV / `REQUIRES_NEW`), normalized SQL patterns, and observed InnoDB lock contention—without an external APM server or touching domain code.
 
 ## Why Scree?
 
-A saturated connection pool tells you that requests are waiting. It does not, by itself, tell you what each connection is doing while it is held.
+A saturated connection pool metric tells you that requests are waiting. It does not tell you what each connection is actually doing while it is held—whether it is blocked on an InnoDB row lock, executing N+1 queries, stalling on external I/O inside `@Transactional`, or staying open after commit due to OSIV.
 
-Scree is being built to answer that question without adding a new monitoring server or scattering diagnostic code across the application. The motivation comes from real load-test investigations in PawCycle Commerce: [connection pool saturation](https://github.com/guseoh/pawcycle-commerce/issues/314), [checkout latency](https://github.com/guseoh/pawcycle-commerce/issues/333) and [InnoDB lock observations](https://github.com/guseoh/pawcycle-commerce/pull/104).
+The motivation comes from real load-test investigations in PawCycle Commerce: [connection pool saturation](https://github.com/guseoh/pawcycle-commerce/issues/314), [checkout latency](https://github.com/guseoh/pawcycle-commerce/issues/333), and [InnoDB lock observations](https://github.com/guseoh/pawcycle-commerce/pull/104).
 
-## What Scree captures
+## Key capabilities
 
-- **Connection leases.** Follow acquisition attempts, timeouts and returns, linked to synchronous HTTP requests and Spring JDBC transactions.
-- **JDBC calls.** See execution, commit and rollback intervals alongside the physical MySQL session ID when it is available.
-- **Local JSONL.** Capture a short run to a file with a summary of dropped events and incomplete leases. The default capture excludes SQL text, parameter values and request bodies.
+- **Zero-code-change attachment (`scree-spring-boot-starter`).** Automatically wraps `DataSource` (strictly below `LazyConnectionDataSourceProxy`) and attaches transaction listeners to `JdbcTransactionManager` and `JpaTransactionManager` (Hibernate 7 / OSIV / `REQUIRES_NEW`).
+- **Lock-free capture hot path & dynamic Start/Stop.** Zero `java.lang.reflect.Proxy` boxing on JDBC wrappers, packed CAS session state, loopback-only control API (disabled by default, blocked on `prod` profiles), and 0-RTT MySQL session ID lookup via `JdbcConnection.getId()`.
+- **Real-time WebSocket streaming & embedded SQLite WAL.** `scree-server` tails `events.jsonl` by byte offset, indexes into `~/.scree/scree.db` (WAL mode), and broadcasts 300ms `LIVE_TICK` updates with bounded per-client backpressure.
+- **Exclusive temporal attribution.** Sweep-line partitioning guarantees that slices (`JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `NON_JDBC_RESIDUAL`, `UNKNOWN`) sum strictly to lease duration without double counting.
+- **MySQL 8.4 lock contention correlation.** Dedicated read-only monitoring connection polls `performance_schema.data_lock_waits` / `data_locks` / `threads`, mapping Blocker ↔ Waiter sessions to leases while explicitly preserving `POLL_GAP` blind spots and `AMBIGUOUS` / `UNMATCHED` states.
+- **6-screen Web UI (`scree-ui`) + Perfetto export.** Live Capture Control, Overview, Canvas 2D Pool Slot Timeline (wheel/brush zoom, pan, OSIV markers, lock badges), Lock Contention Graph, SQL Hotspots & N+1 detector, Before-After Compare, and secondary Perfetto trace export.
 
-## How it works
+## Architecture
 
-The current Testbed links synchronous HTTP, Spring transaction and JDBC events in one local capture.
+The target JVM never writes to SQLite or serves browser WebSockets directly, and the target MySQL instance is never used as profiler storage.
 
 ```text
-HTTP request → Spring JDBC transaction → JDBC calls → HikariCP → MySQL 8.4
-       │                 │                    │
-       └─────────────────┴──── Scree capture ─┘
-                                    │
-                                  JSONL
+[Target Spring Boot App]                          [MySQL 8.4]
+  scree-spring-boot-starter                            │
+  └─ scree-capture (JDBC Wrappers · Lock-Free Queue    ├─ performance_schema
+                    SQL Normalizer · Lock Poller)      │  (dedicated monitor conn)
+          │ (batched JSONL flush)
+          ▼
+    events.jsonl ──▶ [scree-server (Embedded Tomcat 11 · :19420)]
+                       ├── JsonlTailIngester (byte-offset tail)
+                       ├── SqliteCaptureStore (WAL · ~/.scree/scree.db)
+                       ├── scree-analyzer (Attribution · Locks · SQL/N+1 · Compare)
+                       └── LiveTickAggregator + WebSocket Hub (/ws/captures/{id}/live)
+                                   │ (REST + WS)
+                                   ▼
+                     [scree-ui (React 19 · TypeScript · Canvas 2D)]
 ```
 
-Scree measures the JDBC API boundary above HikariCP. JDBC elapsed time includes client-side and network costs. The physical session ID can recur in successive leases when HikariCP reuses a connection.
+## Quick start
 
-The initial target is a synchronous Spring Boot application with one primary HikariCP DataSource and MySQL 8.4, running in a local or isolated test environment.
+Requires **JDK 25** and **Node 22** (for building the bundled UI).
 
-## Development status
-
-The [Slice 1 verification](results/slice-01.md) covers real connection reuse, acquisition timeout, HTTP correlation, and transaction outcomes checked against MySQL data.
-
-| Area | Status |
-| --- | --- |
-| Build foundation and engineering harness | Verified |
-| JDBC lease capture | Verified in the Testbed |
-| Temporal attribution and lock correlation | Planned |
-| CLI, Perfetto and load-test experiments | Planned |
-
-No product release or benchmark is available yet.
-
-## Build from source
-
-Requires JDK 25. Gradle is provided through the checked-in wrapper.
+### 1. Build from source & publish starter locally
 
 ```sh
 git clone https://github.com/guseoh/Scree.git
 cd Scree
-sh ./gradlew --no-daemon build
+
+# Build the React UI bundle (embedded into scree-server)
+cd ui && npm ci && npm run build && cd ..
+
+# Build all Java modules and publish starter artifacts to ~/.m2
+sh ./gradlew --no-daemon publishToMavenLocal build
 ```
 
-On Windows, use `.\gradlew.bat --no-daemon build`. To reproduce lease capture with a temporary MySQL 8.4.9 container, run `sh ./gradlew :testbed:integrationTest` with Docker running. See the [Testbed guide](docs/learning/01-lease-capture.md#직접-확인하기) to inspect a JSONL file locally.
+On Windows PowerShell:
+
+```powershell
+cd ui; npm ci; npm run build; cd ..
+.\gradlew.bat --no-daemon publishToMavenLocal build
+```
+
+### 2. Attach to a Spring Boot app (local / isolated test profile)
+
+```groovy
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'io.github.guseoh.scree:scree-spring-boot-starter:0.1.0-SNAPSHOT'
+}
+```
+
+```properties
+# application-scree.properties (loopback-only; auto-blocked when prod/production profile is active)
+scree.control.enabled=true
+scree.captures.dir=${user.home}/.scree/captures
+scree.lock-polling.enabled=true
+```
+
+### 3. Launch the local Scree server & Web UI
+
+```sh
+sh ./gradlew --no-daemon :server:runServer
+```
+
+Open `http://127.0.0.1:19420` in your browser, start a short capture during your load test, watch the live pool timeline, stop, and compare Before-After runs.
+
+## Verification & benchmark highlights
+
+All 6 phases and 3 hardening refactors are verified on both `ubuntu-latest` (including MySQL 8.4.9 Testcontainers integration tests) and `windows-latest`.
+
+| Phase | Scope | Status | Verification & Guide |
+| --- | --- | --- | --- |
+| Phase 0 | Architecture, SQLite WAL ERD, REST/WS & UI contracts | Verified | [Guide](docs/guides/phase-00-architecture-and-design.md) |
+| Phase 1 | `scree-core` schema v2, SQL normalizer, lock-free capture, Start/Stop | Verified | [Results](results/phase-01.md) · [Guide](docs/guides/phase-01-jdbc-capture-and-lockfree.md) |
+| Phase 2 | `JsonlTailIngester`, SQLite WAL store, attribution, SQL/N+1, Compare | Verified | [Results](results/phase-02.md) · [Guide](docs/guides/phase-02-storage-and-attribution.md) |
+| Phase 3 | MySQL 8.4 Performance Schema lock poller & lease correlation | Verified | [Results](results/phase-03.md) · [Guide](docs/guides/phase-03-mysql-lock-correlation.md) |
+| Phase 4 | Embedded Tomcat REST + WebSocket Live Tick + 6-view Canvas 2D UI | Verified | [Results](results/phase-04.md) · [Guide](docs/guides/phase-04-realtime-streaming-and-ui.md) |
+| Phase 5 | `scree-spring-boot-starter`, `JpaTransactionManager`, Hibernate/OSIV, `REQUIRES_NEW` | Verified | [Results](results/phase-05.md) · [Guide](docs/guides/phase-05-spring-starter-and-osiv.md) |
+| Phase 6 | Overhead benchmark, 5 controlled bottleneck experiments, Maven local publish | Verified | [Results](results/phase-06.md) · [Guide](docs/guides/phase-06-experiments-and-benchmark.md) |
+
+Reproduce the overhead benchmark and controlled Before-After experiments (see [experiments/README.md](experiments/README.md) and [results/phase-06.md](results/phase-06.md)):
+
+```sh
+# Local H2 + Hibernate overhead benchmark & 4 bottleneck experiments (no Docker required)
+./experiments/run-experiments.sh
+
+# Include real MySQL 8.4.9 InnoDB integration tests (requires Docker)
+sh ./gradlew --no-daemon :testbed:integrationTest
+```
 
 ## Documentation
 
-[Architecture](docs/architecture.md) · [Product scope](docs/development/SPEC.md) · [Roadmap](docs/development/ROADMAP.md) · [Current status](docs/development/STATUS.md)
+- [Architecture](docs/architecture.md) · [Product Spec](docs/development/SPEC.md) · [Roadmap](docs/development/ROADMAP.md) · [Status](docs/development/STATUS.md)
+- Detailed design: [System Design](docs/design/system-design.md) · [ERD & Data Model](docs/design/erd-and-data-model.md) · [API & WS Contract](docs/design/api-contract.md) · [UI/UX Design](docs/design/ui-ux-design.md)
+- Real-world playbook: [PawCycle Integration Guide](experiments/pawcycle-integration.md)
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
