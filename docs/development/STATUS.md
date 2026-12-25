@@ -24,7 +24,7 @@
 - Phase 0 상세 설계 정본: [시스템 설계](../design/system-design.md), [ERD 및 데이터 모델](../design/erd-and-data-model.md), [API 및 WS 계약](../design/api-contract.md), [웹 UI/UX 설계](../design/ui-ux-design.md).
 - Phase 0 완결 해설 글: [phase-00-architecture-and-design.md](../guides/phase-00-architecture-and-design.md).
 - 작업 방식은 [AGENTS.md](../../AGENTS.md)에 따라 **Phase별 설계 확정 → 구현·실측 → 완결된 설명 글 작성** 순으로 진행한다.
-- 초기 브랜드는 조정 가능한 시안이다. 라이선스 선택은 사용자 결정 대기다.
+- 초기 브랜드는 조정 가능한 시안이다. 라이선스는 [Apache License 2.0](../../LICENSE)으로 확정했다.
 
 ## 검증 근거
 
@@ -55,4 +55,4 @@
 Phase 0~6 전체 로드맵이 완료되었다. 후속 작업은 선택적 확장으로 진행한다.
 
 1. `experiments/pawcycle-integration.md` 절차에 따라 실제 `pawcycle-commerce` 로컬 k6 부하 테스트에 부착해 실서비스 Before-After 리포트 채집
-2. Phase 0~6 완결 해설 글(`docs/guides/phase-00~06*.md`) 기반 기술 블로그 발행 및 라이선스 결정
+2. Phase 0~6 완결 해설 글(`docs/guides/phase-00~06*.md`) 기반 기술 블로그 발행

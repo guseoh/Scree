@@ -39,7 +39,7 @@
 # 1. 대상 앱에 스타터 로컬 배포
 .\gradlew.bat --no-daemon publishToMavenLocal
 
-# 2. 로컬 Scree 웹 서버 기동 (기본 http://127.0.0.1:4317)
+# 2. 로컬 Scree 웹 서버 기동 (기본 http://127.0.0.1:19420)
 .\gradlew.bat --no-daemon :server:runServer
 ```
 
