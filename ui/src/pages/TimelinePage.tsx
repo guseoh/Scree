@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pause, Play, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { useOverview, useTimeline } from '../api/queries';
@@ -6,6 +6,8 @@ import { ErrorBanner, LiveAlertFeed } from '../components/common/CommonBadges';
 import { formatAxisTime } from '../components/common/format';
 import { LiveKpiStrip } from '../components/layout/LiveKpiStrip';
 import { TimelineCanvas } from '../components/timeline/TimelineCanvas';
+import { TimelineMinimap } from '../components/timeline/TimelineMinimap';
+import { computeKeyboardRangeAction, isEditableEventTarget } from '../components/timeline/timelineShortcuts';
 import { useI18n } from '../i18n';
 import type { LiveStreamResult } from '../ws/useLiveCaptureStream';
 
@@ -37,6 +39,7 @@ export function TimelinePage({
 
   const [autoScroll, setAutoScroll] = useState(true);
   const [showPollGaps, setShowPollGaps] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
   const routeFilter = searchParams.get('route') ?? '';
   const poolFilter = searchParams.get('pool') ?? '';
   const onlyContended = searchParams.get('onlyContended') === 'true';
@@ -136,11 +139,14 @@ export function TimelinePage({
       : range?.to ?? liveEnd
     : range?.to ?? Math.max(timelineQuery.data?.window.toNanos ?? fullDuration, activeFrom + 1_000_000);
 
-  const applyRange = (nextFrom: number, nextTo: number) => {
-    if (live && autoScroll) setAutoScroll(false);
-    const safeFrom = Math.max(0, nextFrom);
-    setRange({ from: safeFrom, to: Math.max(safeFrom + 1_000_000, nextTo) });
-  };
+  const applyRange = useCallback(
+    (nextFrom: number, nextTo: number) => {
+      if (live && autoScroll) setAutoScroll(false);
+      const safeFrom = Math.max(0, nextFrom);
+      setRange({ from: safeFrom, to: Math.max(safeFrom + 1_000_000, nextTo) });
+    },
+    [live, autoScroll],
+  );
 
   const zoom = (factor: number) => {
     const span = Math.max(1_000_000, activeTo - activeFrom);
@@ -150,7 +156,7 @@ export function TimelinePage({
     applyRange(nextFrom, nextFrom + nextSpan);
   };
 
-  const resetZoom = () => {
+  const resetZoom = useCallback(() => {
     setRange(null);
     setDebouncedRange(null);
     const next = new URLSearchParams(searchParams);
@@ -158,7 +164,25 @@ export function TimelinePage({
     next.delete('toNanos');
     setSearchParams(next, { replace: true });
     if (live) setAutoScroll(true);
-  };
+  }, [live, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isEditableEventTarget(e.target)) {
+        return;
+      }
+      const next = computeKeyboardRangeAction(e.key, activeFrom, activeTo, fullDuration);
+      if (!next) return;
+      e.preventDefault();
+      if (next.reset) {
+        resetZoom();
+      } else {
+        applyRange(next.from, next.to);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeFrom, activeTo, fullDuration, applyRange, resetZoom]);
 
   const setSearchParamValue = (key: string, value: string | null) => {
     const next = new URLSearchParams(searchParams);
@@ -228,6 +252,16 @@ export function TimelinePage({
             </select>
           )}
 
+          <input
+            type="search"
+            className="input"
+            style={{ width: 170, padding: '4px 8px', fontSize: 12 }}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={locale === 'ko' ? 'Lease # / 라우트 강조...' : 'Highlight #lease / route...'}
+            aria-label={locale === 'ko' ? 'Lease 또는 라우트 강조 검색' : 'Highlight lease or route'}
+          />
+
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"
@@ -236,6 +270,16 @@ export function TimelinePage({
             />
             {t.onlyContended}
           </label>
+
+          <input
+            type="search"
+            className="input"
+            style={{ width: 170, padding: '4px 8px', fontSize: 12 }}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={locale === 'ko' ? 'Lease # / 라우트 강조...' : 'Highlight #lease / route...'}
+            aria-label={locale === 'ko' ? 'Lease 또는 라우트 강조 검색' : 'Highlight lease or route'}
+          />
 
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input
@@ -265,6 +309,16 @@ export function TimelinePage({
         <div className="banner banner-warn">{t.truncatedWarn}</div>
       )}
 
+      {!live && timelineQuery.data && (
+        <TimelineMinimap
+          lanes={lanes}
+          captureDurationNanos={fullDuration}
+          fromNanos={activeFrom}
+          toNanos={activeTo}
+          onRangeChange={applyRange}
+        />
+      )}
+
       <TimelineCanvas
         lanes={lanes}
         failedAcquires={failedAcquires}
@@ -274,6 +328,7 @@ export function TimelinePage({
         showPollGaps={showPollGaps}
         height={420}
         selectedLeaseId={selectedLeaseId}
+        highlightQuery={searchQuery}
         onSelectLease={onSelectLease}
         onRangeChange={applyRange}
       />
@@ -308,7 +363,9 @@ export function TimelinePage({
           {t.legendLock}
         </span>
         <div className="spacer" />
-        <span>{t.timelineClickHint}</span>
+        <span className="mono" style={{ fontSize: 11 }}>
+          {locale === 'ko' ? 'W/S 줌 · A/D 이동 · 0 초기화 · Esc 닫기' : 'W/S zoom · A/D pan · 0 reset · Esc close'}
+        </span>
       </div>
 
       {live && <LiveAlertFeed alerts={liveStream.alerts} onClear={liveStream.clearAlerts} />}

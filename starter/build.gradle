@@ -7,6 +7,19 @@ base {
     archivesName = 'scree-spring-boot-starter'
 }
 
+sourceSets {
+    jmh {
+        java.srcDirs = ['src/jmh/java']
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
+}
+
+configurations {
+    jmhImplementation.extendsFrom implementation
+    jmhRuntimeOnly.extendsFrom runtimeOnly
+}
+
 dependencies {
     api project(':capture')
     api platform(springBootBom)
@@ -23,6 +36,11 @@ dependencies {
     testImplementation 'com.h2database:h2'
     testImplementation project(':analyzer')
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    jmhImplementation 'org.openjdk.jmh:jmh-core:1.37'
+    jmhAnnotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
+    jmhImplementation 'com.zaxxer:HikariCP'
+    jmhImplementation 'com.h2database:h2'
 }
 
 publishing {
@@ -40,4 +58,22 @@ publishing {
 
 test {
     useJUnitPlatform()
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('compileJmhJava')
+}
+
+tasks.register('runJmh', JavaExec) {
+    group = 'benchmark'
+    description = 'Runs formal JMH microbenchmarks comparing Baseline vs Scree IDLE vs Scree CAPTURING.'
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'org.openjdk.jmh.Main'
+    args = [
+            'ScreeJmhBenchmark',
+            '-wi', '2',
+            '-i', '3',
+            '-f', '1',
+            '-tu', 'us'
+    ]
 }

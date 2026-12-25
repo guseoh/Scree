@@ -67,6 +67,16 @@ function AppShell() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && inspectorTarget) {
+        setInspectorTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectorTarget]);
+
   const targetStatus = targetQuery.data;
   const targetState = targetStatus?.status?.state;
   const isCapturing = targetState === 'CAPTURING';

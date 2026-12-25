@@ -29,12 +29,12 @@ The motivation comes from real load-test investigations in PawCycle Commerce: [c
 
 ## Key capabilities
 
-- **Zero-code-change attachment (`scree-spring-boot-starter`).** Automatically wraps `DataSource` (strictly below `LazyConnectionDataSourceProxy`) and attaches transaction listeners to `JdbcTransactionManager` and `JpaTransactionManager` (Hibernate 7 / OSIV / `REQUIRES_NEW`).
-- **Lock-free capture hot path & dynamic Start/Stop.** Zero `java.lang.reflect.Proxy` boxing on JDBC wrappers, packed CAS session state, loopback-only control API (disabled by default, blocked on `prod` profiles), and 0-RTT MySQL session ID lookup via `JdbcConnection.getId()`.
-- **Real-time WebSocket streaming & embedded SQLite WAL.** `scree-server` tails `events.jsonl` by byte offset, indexes into `~/.scree/scree.db` (WAL mode), and broadcasts 300ms `LIVE_TICK` updates with bounded per-client backpressure.
-- **Exclusive temporal attribution.** Sweep-line partitioning guarantees that slices (`JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `NON_JDBC_RESIDUAL`, `UNKNOWN`) sum strictly to lease duration without double counting.
-- **MySQL 8.4 lock contention correlation.** Dedicated read-only monitoring connection polls `performance_schema.data_lock_waits` / `data_locks` / `threads`, mapping Blocker ↔ Waiter sessions to leases while explicitly preserving `POLL_GAP` blind spots and `AMBIGUOUS` / `UNMATCHED` states.
-- **6-screen Web UI (`scree-ui`) + Perfetto export.** Live Capture Control, Overview, Canvas 2D Pool Slot Timeline (wheel/brush zoom, pan, OSIV markers, lock badges), Lock Contention Graph, SQL Hotspots & N+1 detector, Before-After Compare, and secondary Perfetto trace export.
+- **Zero-code-change attachment (`scree-spring-boot-starter`).** Automatically wraps single or multiple `DataSource` beans (Primary + Read Replica, strictly below `LazyConnectionDataSourceProxy`), attaches transaction listeners to `JdbcTransactionManager` and `JpaTransactionManager` (Hibernate 7 / OSIV / `REQUIRES_NEW`), and intercepts outbound `RestTemplate` / `RestClient` HTTP calls (`EXTERNAL_IO_OBSERVED`) without recording query strings or bodies.
+- **Lock-free capture hot path, slow-lease call-site, & dynamic Start/Stop.** Zero `java.lang.reflect.Proxy` boxing on JDBC wrappers, packed CAS session state, loopback-only control API (disabled by default, blocked on `prod` profiles), 0-RTT MySQL/PostgreSQL session ID lookup (`JdbcConnection.getId()` / `PGConnection.getBackendPID()`), and `StackWalker` call-site capture triggered only on slow leases (`>= 50ms`).
+- **Real-time WebSocket streaming & embedded SQLite WAL.** `scree-server` tails `events.jsonl` by byte offset, indexes into `~/.scree/scree.db` (WAL mode), supports raw `.jsonl` import, and broadcasts 300ms `LIVE_TICK` updates with bounded per-client backpressure.
+- **Exclusive temporal attribution.** Sweep-line partitioning guarantees that slices (`JDBC_EXECUTE`, `JDBC_COMMIT_ROLLBACK`, `JDBC_OTHER`, `EXTERNAL_IO_OBSERVED`, `NON_JDBC_RESIDUAL`, `UNKNOWN`) sum strictly to lease duration without double counting.
+- **MySQL 8.4 & PostgreSQL lock contention correlation.** Dedicated read-only monitoring connection polls MySQL `performance_schema` or PostgreSQL `pg_locks`/`pg_blocking_pids`, highlighting **Root Blockers** and **Deadlock Cycles** while explicitly preserving `POLL_GAP` blind spots and `AMBIGUOUS` / `UNMATCHED` states.
+- **6-screen Web UI (`scree-ui`), CLI CI Gate & Reports.** True Black monochrome dark/light UI with Korean/English toggle, Canvas 2D Pool Slot Timeline (Minimap scrubber, `W/S/A/D/0/Esc` shortcuts, lease search highlight, pool filter), Lock Contention Graph, SQL Hotspots & N+1 detector, Before-After Compare, Perfetto & Markdown report exports, and standalone `scree analyze` / `compare` / `check` CLI commands.
 
 ## Architecture
 
@@ -109,9 +109,15 @@ Run directly via Gradle, or install the standalone `scree` CLI distribution (wit
 # Option A: Gradle run
 sh ./gradlew --no-daemon :server:runServer
 
-# Option B: Standalone CLI distribution
+# Option B: Standalone CLI distribution (web server, offline analysis, Before-After compare, CI gate)
 sh ./gradlew --no-daemon :server:installDist
 ./server/build/install/scree/bin/scree serve
+./server/build/install/scree/bin/scree analyze events.jsonl --format md --output report.md
+./server/build/install/scree/bin/scree compare before.jsonl after.jsonl --format md
+./server/build/install/scree/bin/scree check events.jsonl --max-p95-wait-ms 20 --max-n-plus-one 0 --require-complete
+
+# Option C: Formal JMH microbenchmark
+sh ./gradlew --no-daemon :starter:runJmh
 ```
 
 Open `http://127.0.0.1:19420` in your browser, start a short capture during your load test, watch the live pool timeline, stop, and compare Before-After runs.

@@ -1,5 +1,6 @@
 import type { FailedAcquire, PollGap, TimelineLane, TimelineLease } from '../../types/scree';
 import { categoryCanvasColor, formatAxisTime, type CanvasPalette } from '../common/format';
+import { matchesLeaseQuery } from './timelineShortcuts';
 
 export const LEFT_GUTTER = 104;
 export const TOP_AXIS = 28;
@@ -33,6 +34,7 @@ export interface RenderTimelineParams {
   toNanos: number;
   showPollGaps: boolean;
   selectedLeaseId?: number | null;
+  highlightQuery?: string;
   dragState: TimelineDragOverlay | null;
   palette: CanvasPalette;
   hatchPattern: CanvasPattern | null;
@@ -70,10 +72,12 @@ export function renderTimeline(params: RenderTimelineParams): HitRect[] {
     toNanos,
     showPollGaps,
     selectedLeaseId,
+    highlightQuery,
     dragState,
     palette,
     hatchPattern,
   } = params;
+  const activeQuery = (highlightQuery ?? '').trim();
 
   ctx.fillStyle = palette.bgCanvas;
   ctx.fillRect(0, 0, w, h);
@@ -185,6 +189,12 @@ export function renderTimeline(params: RenderTimelineParams): HitRect[] {
       const bx1 = clampX(toX(lease.startOffsetNanos));
       const bx2 = clampX(toX(lease.endOffsetNanos));
       const bw = Math.max(2, bx2 - bx1);
+      const isMatch = !activeQuery || matchesLeaseQuery(lease, activeQuery);
+
+      ctx.save();
+      if (!isMatch) {
+        ctx.globalAlpha = 0.22;
+      }
 
       if (lease.slices.length > 0) {
         for (const s of lease.slices) {
@@ -204,11 +214,12 @@ export function renderTimeline(params: RenderTimelineParams): HitRect[] {
         ctx.fillRect(bx1, barY, bw, BAR_H);
       }
 
-      if (selectedLeaseId === lease.leaseId) {
+      if (selectedLeaseId === lease.leaseId || (activeQuery && isMatch)) {
         ctx.strokeStyle = palette.textPrimary;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = selectedLeaseId === lease.leaseId ? 2 : 1.2;
         ctx.strokeRect(bx1 - 1, barY - 1, bw + 2, BAR_H + 2);
       }
+      ctx.restore();
 
       if (lease.osivExtended && lease.txEndOffsetNanos !== null) {
         const txX = toX(lease.txEndOffsetNanos);
