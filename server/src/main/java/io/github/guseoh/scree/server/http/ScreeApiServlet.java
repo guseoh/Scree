@@ -2,6 +2,7 @@ package io.github.guseoh.scree.server.http;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
+import io.github.guseoh.scree.server.control.DemoCaptureSeeder;
 import io.github.guseoh.scree.server.control.LiveCaptureManager;
 import io.github.guseoh.scree.server.control.TargetControlClient;
 import io.github.guseoh.scree.server.control.TargetControlClient.ProxyResponse;
@@ -9,6 +10,7 @@ import io.github.guseoh.scree.server.control.TargetControlClient.TargetStatusRes
 import io.github.guseoh.scree.server.control.TargetControlClient.TargetUnreachableException;
 import io.github.guseoh.scree.server.http.ApiResponses.CapturesListResponse;
 import io.github.guseoh.scree.server.http.ApiResponses.DeleteCaptureResponse;
+import io.github.guseoh.scree.server.http.ApiResponses.DemoSeedResponse;
 import io.github.guseoh.scree.server.http.ApiResponses.ErrorResponse;
 import io.github.guseoh.scree.server.http.ApiResponses.LeaseDetailResponse;
 import io.github.guseoh.scree.server.http.ApiResponses.OverviewResponse;
@@ -131,6 +133,11 @@ public final class ScreeApiServlet extends HttpServlet {
             String tag = req.getParameter("tag");
             List<CaptureSummaryView> captures = store.listCaptures(label, tag);
             writeJson(resp, HttpServletResponse.SC_OK, new CapturesListResponse(captures));
+            return;
+        }
+        if ("POST".equals(method) && "/demo/seed".equals(path)) {
+            List<CaptureSummaryView> seeded = DemoCaptureSeeder.seed(captureManager.capturesDir(), store);
+            writeJson(resp, HttpServletResponse.SC_OK, new DemoSeedResponse(seeded));
             return;
         }
         if ("GET".equals(method) && "/compare".equals(path)) {

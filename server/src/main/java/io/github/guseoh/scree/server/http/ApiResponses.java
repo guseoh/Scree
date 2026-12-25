@@ -38,6 +38,8 @@ public final class ApiResponses {
 
     public record CapturesListResponse(List<CaptureSummaryView> captures) {}
 
+    public record DemoSeedResponse(List<CaptureSummaryView> captures) {}
+
     public record DeleteCaptureResponse(boolean deleted, String captureId) {}
 
     public record ReindexResponse(String captureId, String status, String completeness, int totalLeases) {}

@@ -6,6 +6,7 @@ import { ErrorBanner, LiveAlertFeed } from '../components/common/CommonBadges';
 import { formatAxisTime } from '../components/common/format';
 import { LiveKpiStrip } from '../components/layout/LiveKpiStrip';
 import { TimelineCanvas } from '../components/timeline/TimelineCanvas';
+import { useI18n } from '../i18n';
 import type { LiveStreamResult } from '../ws/useLiveCaptureStream';
 
 function parseValidRange(rawFrom: string | null, rawTo: string | null): { from: number; to: number } | null {
@@ -29,6 +30,7 @@ export function TimelinePage({
   selectedLeaseId: number | null;
   onSelectLease: (leaseId: number) => void;
 }) {
+  const { t } = useI18n();
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const live = Boolean(id && isLiveForCapture(id));
@@ -98,7 +100,7 @@ export function TimelinePage({
           if (routeFilter && lease.route !== routeFilter) return false;
           if (onlyContended) {
             const waited = lease.startOffsetNanos - lease.acquireStartNanos > 0;
-            if (!lease.hasLockWait && !waited) return false;
+            if (!lease.hasLockWait && !lease.osivExtended && !waited) return false;
           }
           return true;
         }),
@@ -166,19 +168,17 @@ export function TimelinePage({
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Pool Slot Timeline</h1>
-          <p className="page-subtitle">
-            Canvas 2D physical connection lanes · Wheel to zoom · Drag to pan · Shift+Drag to brush zoom
-          </p>
+          <h1 className="page-title">{t.timelineTitle}</h1>
+          <p className="page-subtitle">{t.timelineSubtitle}</p>
         </div>
-        <div className="mono-num" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-          Window: {formatAxisTime(activeFrom)} → {formatAxisTime(activeTo)}
+        <div className="badge badge-muted mono-num">
+          {t.windowLabel}: {formatAxisTime(activeFrom)} → {formatAxisTime(activeTo)}
         </div>
       </div>
 
       {live && <LiveKpiStrip kpis={liveStream.kpis} connectionState={liveStream.connectionState} />}
 
-      <div className="card" style={{ padding: 10 }}>
+      <div className="card" style={{ padding: '11px 14px' }}>
         <div className="toolbar">
           {live && (
             <button
@@ -194,17 +194,17 @@ export function TimelinePage({
               }}
             >
               {autoScroll ? <Pause size={12} /> : <Play size={12} />}
-              {autoScroll ? 'Pause Auto-Scroll' : 'Resume Live'}
+              {autoScroll ? t.pauseAutoScroll : t.resumeLive}
             </button>
           )}
 
           <select
-            className="select"
+            className="select select-compact"
             value={routeFilter}
             onChange={(e) => setSearchParamValue('route', e.target.value || null)}
-            aria-label="Filter by route"
+            aria-label={t.allRoutes}
           >
-            <option value="">All Routes</option>
+            <option value="">{t.allRoutes}</option>
             {routeOptions.map((r) => (
               <option key={r} value={r}>
                 {r}
@@ -212,43 +212,41 @@ export function TimelinePage({
             ))}
           </select>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={onlyContended}
               onChange={(e) => setSearchParamValue('onlyContended', e.target.checked ? 'true' : null)}
             />
-            Only Contended
+            {t.onlyContended}
           </label>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={showPollGaps}
               onChange={(e) => setShowPollGaps(e.target.checked)}
             />
-            Poll Gaps
+            {t.pollGapsToggle}
           </label>
 
           <div className="spacer" />
 
-          <button className="btn btn-sm" onClick={() => zoom(0.6)} title="Zoom In" aria-label="Zoom In">
-            <ZoomIn size={13} />
+          <button className="btn btn-sm" onClick={() => zoom(0.6)} title={t.zoomIn} aria-label={t.zoomIn}>
+            <ZoomIn size={13} /> {t.zoomIn}
           </button>
-          <button className="btn btn-sm" onClick={() => zoom(1.5)} title="Zoom Out" aria-label="Zoom Out">
-            <ZoomOut size={13} />
+          <button className="btn btn-sm" onClick={() => zoom(1.5)} title={t.zoomOut} aria-label={t.zoomOut}>
+            <ZoomOut size={13} /> {t.zoomOut}
           </button>
-          <button className="btn btn-sm" onClick={resetZoom} title="Reset Zoom">
-            <RotateCcw size={13} /> Reset
+          <button className="btn btn-sm" onClick={resetZoom} title={t.resetZoom}>
+            <RotateCcw size={13} /> {t.resetZoom}
           </button>
         </div>
       </div>
 
       {!live && timelineQuery.error && <ErrorBanner error={timelineQuery.error} />}
       {!live && timelineQuery.data?.truncated && (
-        <div className="banner banner-warn">
-          Window truncated to 2,000 leases. Zoom in or filter by route to view every slice.
-        </div>
+        <div className="banner banner-warn">{t.truncatedWarn}</div>
       )}
 
       <TimelineCanvas
@@ -258,38 +256,40 @@ export function TimelinePage({
         fromNanos={activeFrom}
         toNanos={activeTo}
         showPollGaps={showPollGaps}
-        height={400}
+        height={380}
         selectedLeaseId={selectedLeaseId}
         onSelectLease={onSelectLease}
         onRangeChange={applyRange}
       />
 
       <div className="card" style={{ padding: '10px 14px' }}>
-        <div className="toolbar" style={{ fontSize: 11, color: 'var(--text-secondary)', gap: 16 }}>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-wait)', marginRight: 5 }} />
-            Acquire Wait
+        <div className="toolbar" style={{ fontSize: 11.5, color: 'var(--text-secondary)', gap: 16 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-wait)' }} />
+            {t.legendWait}
           </span>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-exec)', marginRight: 5 }} />
-            JDBC Execute
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-jdbc-exec)' }} />
+            {t.legendExec}
           </span>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-residual)', marginRight: 5 }} />
-            Non-JDBC Residual
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-residual)' }} />
+            {t.legendResidual}
           </span>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-tx)', marginRight: 5 }} />
-            Commit / Rollback (dashed: OSIV)
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-jdbc-tx)' }} />
+            {t.legendTx}
           </span>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-jdbc-other)', marginRight: 5 }} />
-            JDBC Other
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-jdbc-other)' }} />
+            {t.legendOther}
           </span>
-          <span>
-            <span className="dot" style={{ background: 'var(--cat-lock)', marginRight: 5 }} />
-            Lock Wait ▲ / Failed ✕
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dot" style={{ background: 'var(--cat-lock)' }} />
+            {t.legendLock}
           </span>
+          <div className="spacer" />
+          <span style={{ color: 'var(--text-muted)' }}>{t.timelineClickHint}</span>
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useLocks } from '../api/queries';
 import { ErrorBanner } from '../components/common/CommonBadges';
 import { formatNanosAsMs } from '../components/common/format';
+import { useI18n } from '../i18n';
 import type { LockEdgeAggregate, LockNode } from '../types/scree';
 
 const NODE_W = 200;
@@ -13,6 +14,7 @@ function edgeKey(e: LockEdgeAggregate): string {
 }
 
 export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) => void }) {
+  const { t } = useI18n();
   const { id } = useParams();
   const navigate = useNavigate();
   const query = useLocks(id);
@@ -40,7 +42,6 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
     leftNodes.forEach((n, idx) => pos.set(n.nodeId, { x: 150, y: 52 + idx * rowGap }));
     rightNodes.forEach((n, idx) => pos.set(n.nodeId, { x: 610, y: 52 + idx * rowGap }));
 
-    // Track parallel edges between the same unordered pair so curves don't overlap
     const pairCounts = new Map<string, number>();
     const pairSeen = new Map<string, number>();
     for (const e of data.edges) {
@@ -58,10 +59,10 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
     return { height: h, pos, nodeMap, edgeOffsets };
   }, [query.data]);
 
-  if (query.isLoading) return <div className="empty-state">Loading lock contention graph...</div>;
+  if (query.isLoading) return <div className="empty-state">{t.loading}</div>;
   if (query.error) return <ErrorBanner error={query.error} />;
   const data = query.data;
-  if (!data) return <div className="empty-state">No lock data found.</div>;
+  if (!data) return <div className="empty-state">{t.noLocksMsg}</div>;
 
   const cap = id ? encodeURIComponent(id) : '';
   const maxSamples = Math.max(...data.edges.map((e) => e.observedSamples), 1);
@@ -70,49 +71,45 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Lock Contention Graph & Table</h1>
-          <p className="page-subtitle">
-            MySQL Performance Schema Blocker ↔ Waiter observations mapped by PROCESSLIST_ID & time window.
-          </p>
+          <h1 className="page-title">{t.locksTitle}</h1>
+          <p className="page-subtitle">{t.locksSubtitle}</p>
         </div>
       </div>
 
       <div className="grid-kpis">
         <div className="kpi-card">
-          <span className="kpi-label">Lock Polling</span>
+          <span className="kpi-label">{t.kpiLockPolling}</span>
           <span className="kpi-value" style={{ fontSize: 16 }}>
-            {data.polling.enabled ? 'ENABLED' : 'DISABLED'}
+            {data.polling.enabled ? t.enabled : t.disabled}
           </span>
-          <span className="kpi-sub">
-            Interval: {data.polling.configuredIntervalMs ?? '—'} ms
-          </span>
+          <span className="kpi-sub">{t.pollIntervalSub(data.polling.configuredIntervalMs)}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Poll Samples</span>
+          <span className="kpi-label">{t.kpiPollSamples}</span>
           <span className="kpi-value">{data.polling.sampleCount}</span>
-          <span className="kpi-sub">Failed: {data.polling.failedSampleCount}</span>
+          <span className="kpi-sub">{t.failedSamplesSub(data.polling.failedSampleCount)}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">POLL_GAP Blind Spots</span>
+          <span className="kpi-label">{t.kpiPollGaps}</span>
           <span
             className="kpi-value"
             style={{ color: data.polling.pollGaps.length > 0 ? 'var(--status-warn)' : undefined }}
           >
             {data.polling.pollGaps.length}
           </span>
-          <span className="kpi-sub">Unobserved gaps shown honestly</span>
+          <span className="kpi-sub">{t.pollGapsSub}</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Aggregated Edges</span>
+          <span className="kpi-label">{t.kpiAggEdges}</span>
           <span className="kpi-value">{data.edges.length}</span>
-          <span className="kpi-sub">{data.nodes.length} nodes</span>
+          <span className="kpi-sub">{t.nodesSub(data.nodes.length)}</span>
         </div>
       </div>
 
       {data.polling.pollGaps.length > 0 && (
         <div className="banner banner-warn">
           <span>
-            <strong>POLL_GAP detected:</strong>{' '}
+            <strong>{t.pollGapBannerTitle}</strong>{' '}
             {data.polling.pollGaps
               .slice(0, 5)
               .map((g) => `${formatNanosAsMs(g.fromNanos, 0)} → ${formatNanosAsMs(g.toNanos, 0)}`)
@@ -123,21 +120,21 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
 
       <div className="card">
         <div className="card-title">
-          <span>Blocker ↔ Waiter Graph</span>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            Solid line = MATCHED · Dashed = AMBIGUOUS · Thickness = sample count
+          <span>{t.lockGraphTitle}</span>
+          <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-muted)' }}>
+            {t.lockGraphLegend}
           </span>
         </div>
 
         {!layout || data.edges.length === 0 ? (
-          <div className="empty-state">No MySQL lock wait observations recorded in this capture.</div>
+          <div className="empty-state">{t.noLocksMsg}</div>
         ) : (
           <svg
             viewBox={`0 0 760 ${layout.height}`}
             width="100%"
             role="img"
-            aria-label="Lock contention dependency graph"
-            style={{ maxHeight: 440, background: 'var(--bg-canvas)', borderRadius: 6 }}
+            aria-label={t.lockGraphTitle}
+            style={{ maxHeight: 440, background: 'var(--bg-canvas)', borderRadius: 8 }}
           >
             <defs>
               <marker id="lock-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -231,8 +228,8 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                   tabIndex={interactive ? 0 : undefined}
                   aria-label={
                     interactive
-                      ? `Open inspector for Lease #${n.leaseId}`
-                      : `Connection #${n.mysqlConnectionId} (${n.kind})`
+                      ? `Lease #${n.leaseId}`
+                      : `Conn #${n.mysqlConnectionId} (${n.kind})`
                   }
                   onClick={() => {
                     if (n.leaseId !== null) onSelectLease(n.leaseId);
@@ -247,15 +244,15 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                   <rect
                     width={NODE_W}
                     height={NODE_H}
-                    rx={6}
+                    rx={8}
                     fill="var(--bg-surface)"
                     stroke={stroke}
-                    strokeWidth={1.5}
+                    strokeWidth={1.6}
                     strokeDasharray={isExternal ? '4 3' : undefined}
                   />
                   <text
-                    x={10}
-                    y={19}
+                    x={11}
+                    y={20}
                     fill="var(--text-primary)"
                     fontSize="12"
                     fontWeight="700"
@@ -264,7 +261,7 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                     {n.leaseId !== null ? `Lease #${n.leaseId}` : `Conn #${n.mysqlConnectionId}`}
                   </text>
                   <text
-                    x={10}
+                    x={11}
                     y={36}
                     fill="var(--text-muted)"
                     fontSize="10"
@@ -280,17 +277,17 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
       </div>
 
       <div className="card">
-        <div className="card-title">Lock Wait Edge Details</div>
+        <div className="card-title">{t.lockTableTitle}</div>
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Waiter</th>
-                <th>Blocker</th>
-                <th>Table / Index / Mode</th>
-                <th>Samples</th>
-                <th>Observed Window</th>
-                <th>Action</th>
+                <th>{t.colWaiter}</th>
+                <th>{t.colBlocker}</th>
+                <th>{t.colLockTarget}</th>
+                <th>{t.colSamples}</th>
+                <th>{t.colObservedWin}</th>
+                <th>{t.colActions}</th>
               </tr>
             </thead>
             <tbody>
@@ -336,7 +333,7 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
                           navigate(`/captures/${cap}/timeline?fromNanos=${from}&toNanos=${to}`);
                         }}
                       >
-                        Jump Timeline
+                        {t.jumpTimeline}
                       </button>
                     </td>
                   </tr>

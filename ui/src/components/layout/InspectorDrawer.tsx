@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useLeaseDetail } from '../../api/queries';
+import { useI18n } from '../../i18n';
 import { AttributionPill, ErrorBanner } from '../common/CommonBadges';
 import { categoryColor, formatNanosAsMs, formatPercent } from '../common/format';
 
@@ -17,7 +18,8 @@ export function InspectorDrawer({
   onClose: () => void;
   onSelectLease: (id: number) => void;
 }) {
-  const [width, setWidth] = useState(420);
+  const { t, catLabel } = useI18n();
+  const [width, setWidth] = useState(440);
   const [showAllSlices, setShowAllSlices] = useState(false);
   const resizeState = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
@@ -71,16 +73,16 @@ export function InspectorDrawer({
       />
       <div className="drawer-header">
         <div>
-          <div style={{ fontWeight: 700, fontSize: 14 }} className="mono-num">
+          <div style={{ fontWeight: 700, fontSize: 15 }} className="mono-num">
             Lease #{leaseId}
           </div>
           {d?.routeTemplate && (
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }} className="mono">
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }} className="mono">
               {d.routeTemplate}
             </div>
           )}
         </div>
-        <button className="btn btn-sm" onClick={onClose} aria-label="Close inspector">
+        <button className="btn btn-sm" onClick={onClose} aria-label={t.close}>
           <X size={13} />
         </button>
       </div>
@@ -88,14 +90,11 @@ export function InspectorDrawer({
       <div className="drawer-body">
         {isLive && (
           <div className="banner banner-info">
-            <span>
-              Live capture is still running. Full SQL operations, lock evidence, and slice attribution
-              will load automatically after the capture finishes.
-            </span>
+            <span>{t.inspectorLiveNote}</span>
           </div>
         )}
         {!isLive && detailQuery.isLoading && (
-          <div style={{ color: 'var(--text-muted)' }}>Loading lease detail...</div>
+          <div style={{ color: 'var(--text-muted)' }}>{t.loading}</div>
         )}
         {!isLive && detailQuery.error && <ErrorBanner error={detailQuery.error} />}
 
@@ -112,19 +111,19 @@ export function InspectorDrawer({
               {d.hasLockWait && <span className="badge badge-error">LOCK WAIT</span>}
               {d.hasOverlappingEvents && <span className="badge badge-warn">OVERLAP → UNKNOWN</span>}
               <span className={`badge ${d.slicesExactMatch ? 'badge-ok' : 'badge-error'}`}>
-                {d.slicesExactMatch ? 'Sum Exact' : 'Sum Mismatch'}
+                {d.slicesExactMatch ? t.sumExact : t.sumMismatch}
               </span>
             </div>
 
             <div className="grid-kpis" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <div className="kpi-card">
-                <span className="kpi-label">Acquire Wait</span>
+              <div className="kpi-card subtle">
+                <span className="kpi-label">{t.legendWait}</span>
                 <span className="kpi-value" style={{ fontSize: 16 }}>
                   {formatNanosAsMs(d.acquireWaitNanos)}
                 </span>
               </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Lease Duration</span>
+              <div className="kpi-card subtle">
+                <span className="kpi-label">{t.colDuration}</span>
                 <span className="kpi-value" style={{ fontSize: 16 }}>
                   {formatNanosAsMs(d.durationNanos)}
                 </span>
@@ -132,12 +131,12 @@ export function InspectorDrawer({
             </div>
 
             {d.transaction && (
-              <div className="card" style={{ padding: 10 }}>
+              <div className="card" style={{ padding: 11 }}>
                 <div className="card-title" style={{ marginBottom: 6 }}>
-                  <span>Transaction #{d.transaction.transactionId}</span>
+                  <span>{t.txLabel(d.transaction.transactionId)}</span>
                   <span className="badge badge-muted">{d.transaction.outcome}</span>
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }} className="mono-num">
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }} className="mono-num">
                   {d.transaction.managerType} · {formatNanosAsMs(d.transaction.durationNanos)}
                   {d.transaction.ambiguous ? ' · AMBIGUOUS' : ''}
                 </div>
@@ -146,13 +145,13 @@ export function InspectorDrawer({
 
             <div>
               <div className="card-title">
-                <span>Exclusive Attribution Slices ({d.slices.length})</span>
+                <span>{t.slicesTitle(d.slices.length)}</span>
                 {d.slices.length > 30 && (
                   <button
                     className="btn btn-sm"
                     onClick={() => setShowAllSlices((prev) => !prev)}
                   >
-                    {showAllSlices ? 'Show first 30' : `Show all (${d.slices.length})`}
+                    {showAllSlices ? t.showFirst30 : t.showAllSlices(d.slices.length)}
                   </button>
                 )}
               </div>
@@ -160,7 +159,7 @@ export function InspectorDrawer({
                 style={{
                   display: 'flex',
                   height: 14,
-                  borderRadius: 4,
+                  borderRadius: 5,
                   overflow: 'hidden',
                   border: '1px solid var(--border-subtle)',
                   marginBottom: 8,
@@ -175,7 +174,7 @@ export function InspectorDrawer({
                         width: `${Math.max(ratio * 100, 0)}%`,
                         background: categoryColor(s.attribution),
                       }}
-                      title={`${s.attribution}: ${formatNanosAsMs(s.durationNanos)} (${formatPercent(ratio)})`}
+                      title={`${catLabel(s.attribution)}: ${formatNanosAsMs(s.durationNanos)} (${formatPercent(ratio)})`}
                     />
                   );
                 })}
@@ -184,9 +183,9 @@ export function InspectorDrawer({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Category</th>
-                      <th>Start</th>
-                      <th>Duration</th>
+                      <th>{t.colCategory}</th>
+                      <th>{t.colStart}</th>
+                      <th>{t.colDuration}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -206,17 +205,17 @@ export function InspectorDrawer({
 
             {d.lockWaitEdges.length > 0 && (
               <div>
-                <div className="card-title">Lock Wait Evidence ({d.lockWaitEdges.length})</div>
+                <div className="card-title">{t.lockEvidenceTitle(d.lockWaitEdges.length)}</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {d.lockWaitEdges.map((edge) => (
                     <div
                       key={edge.edgeId}
                       style={{
-                        padding: 8,
-                        borderRadius: 6,
+                        padding: 9,
+                        borderRadius: 8,
                         border: '1px solid rgba(248, 113, 113, 0.4)',
                         background: 'var(--bg-canvas)',
-                        fontSize: 11,
+                        fontSize: 11.5,
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
@@ -251,14 +250,14 @@ export function InspectorDrawer({
             )}
 
             <div>
-              <div className="card-title">JDBC Operations ({d.operations.length})</div>
+              <div className="card-title">{t.jdbcOpsTitle(d.operations.length)}</div>
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Method</th>
-                      <th>SQL / Info</th>
-                      <th>Duration</th>
+                      <th>{t.colMethod}</th>
+                      <th>{t.colSqlInfo}</th>
+                      <th>{t.colDuration}</th>
                     </tr>
                   </thead>
                   <tbody>

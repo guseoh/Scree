@@ -1,23 +1,27 @@
 import { useId } from 'react';
+import { Sparkles } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import type { AttributionCategory } from '../../types/scree';
-import { categoryColor, categoryLabel, formatPercent } from './format';
+import { categoryColor, formatPercent } from './format';
 
 export function CompletenessBadge({ status, completeness }: { status?: string; completeness?: string }) {
+  const { t } = useI18n();
   if (status === 'CAPTURING') {
     return (
       <span className="badge badge-live">
         <span className="dot dot-pulse" style={{ background: 'var(--status-live)' }} />
-        LIVE
+        {t.live}
       </span>
     );
   }
   if (completeness === 'COMPLETE') {
-    return <span className="badge badge-ok">COMPLETE</span>;
+    return <span className="badge badge-ok">{t.complete}</span>;
   }
-  return <span className="badge badge-warn">{completeness ?? 'INCOMPLETE'}</span>;
+  return <span className="badge badge-warn">{completeness === 'INCOMPLETE' ? t.incomplete : (completeness ?? t.incomplete)}</span>;
 }
 
 export function AttributionPill({ category }: { category: AttributionCategory }) {
+  const { catLabel } = useI18n();
   return (
     <span className="badge badge-muted">
       <span
@@ -27,7 +31,7 @@ export function AttributionPill({ category }: { category: AttributionCategory })
           borderRadius: 2,
         }}
       />
-      {categoryLabel(category)}
+      {catLabel(category)}
     </span>
   );
 }
@@ -47,11 +51,12 @@ export function AttributionBar({
   height?: number;
   ariaLabel?: string;
 }) {
+  const { catLabel } = useI18n();
   const patternId = useId();
   let xPct = 0;
 
   return (
-    <svg width="100%" height={height} role="img" aria-label={ariaLabel} style={{ display: 'block', borderRadius: 4 }}>
+    <svg width="100%" height={height} role="img" aria-label={ariaLabel} style={{ display: 'block', borderRadius: 6 }}>
       <defs>
         <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <rect width="8" height="8" fill="var(--cat-unknown)" fillOpacity="0.35" />
@@ -69,7 +74,7 @@ export function AttributionBar({
             height={height}
             fill={seg.category === 'UNKNOWN' ? `url(#${patternId})` : categoryColor(seg.category)}
           >
-            <title>{`${categoryLabel(seg.category)}: ${formatPercent(seg.ratio)} (${seg.detailText})`}</title>
+            <title>{`${catLabel(seg.category)}: ${formatPercent(seg.ratio)} (${seg.detailText})`}</title>
           </rect>
         );
         xPct += wPct;
@@ -96,13 +101,14 @@ export function LiveAlertFeed({
   alerts: Array<{ seq: number; severity: string; code: string; message: string; atOffsetNanos: number }>;
   onClear: () => void;
 }) {
+  const { t } = useI18n();
   if (alerts.length === 0) return null;
   return (
     <div className="card">
       <div className="card-title">
-        <span>Live Alerts ({alerts.length})</span>
+        <span>{t.liveAlertsTitle(alerts.length)}</span>
         <button className="btn btn-sm" onClick={onClear}>
-          Clear
+          {t.clear}
         </button>
       </div>
       <div className="alert-feed">
@@ -128,5 +134,43 @@ export function LiveAlertFeed({
         })}
       </div>
     </div>
+  );
+}
+
+export function NoCaptureEmptyState({
+  sectionTitle,
+  seedingDemo,
+  onSeedDemo,
+  onGoCaptures,
+}: {
+  sectionTitle: string;
+  seedingDemo: boolean;
+  onSeedDemo: () => void;
+  onGoCaptures: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{sectionTitle}</h1>
+        </div>
+      </div>
+      <div className="card">
+        <div className="empty-state">
+          <h2 className="empty-state-title">{t.noCaptureTitle}</h2>
+          <p className="empty-state-desc">{t.noCaptureDesc}</p>
+          <div className="empty-state-actions">
+            <button className="btn btn-primary" onClick={onSeedDemo} disabled={seedingDemo}>
+              <Sparkles size={14} />
+              {seedingDemo ? t.loadingDemo : t.loadDemoBtn}
+            </button>
+            <button className="btn" onClick={onGoCaptures}>
+              {t.goCaptureControl}
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
   );
 }
