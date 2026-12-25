@@ -1,7 +1,14 @@
 package io.github.guseoh.scree.server;
 
+import io.github.guseoh.scree.server.control.DemoCaptureSeeder;
+import io.github.guseoh.scree.server.store.SqliteCaptureStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,5 +44,63 @@ class ScreeServerMainTest {
                 () -> ScreeServerMain.parseArgs(new String[]{"--port", "abc"}));
         assertThrows(IllegalArgumentException.class,
                 () -> ScreeServerMain.parseArgs(new String[]{"--unknown"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> ScreeServerMain.parseArgs(new String[]{"analyze"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> ScreeServerMain.parseArgs(new String[]{"compare", "only-one.jsonl"}));
+    }
+
+    @Test
+    void executesAnalyzeCompareAndCheckSubcommands(@TempDir Path tempDir) throws Exception {
+        Path capturesDir = tempDir.resolve("captures");
+        try (SqliteCaptureStore store = new SqliteCaptureStore(tempDir.resolve("scree.db"))) {
+            store.initialize();
+            DemoCaptureSeeder.seed(capturesDir, store);
+        }
+        Path beforeFile = capturesDir.resolve(DemoCaptureSeeder.BEFORE_ID).resolve("events.jsonl");
+        Path afterFile = capturesDir.resolve(DemoCaptureSeeder.AFTER_ID).resolve("events.jsonl");
+        Path mdOut = tempDir.resolve("report.md");
+
+        // 1. analyze --format md --output
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+        int analyzeCode = ScreeServerMain.executeCli(
+                new String[]{"analyze", beforeFile.toString(), "--format", "md", "--output", mdOut.toString()},
+                new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+                new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+        assertEquals(0, analyzeCode);
+        String md = Files.readString(mdOut, StandardCharsets.UTF_8);
+        assertTrue(md.contains("# Scree Connection Pool Analysis"));
+        assertTrue(md.contains("EXTERNAL_IO_OBSERVED"));
+        assertTrue(md.contains("Root Blockers"));
+
+        // 2. compare --format md
+        outBuf.reset();
+        int cmpCode = ScreeServerMain.executeCli(
+                new String[]{"compare", beforeFile.toString(), afterFile.toString(), "--format", "md"},
+                new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+                new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+        assertEquals(0, cmpCode);
+        String cmpOut = outBuf.toString(StandardCharsets.UTF_8);
+        assertTrue(cmpOut.contains("# Scree Before-After Comparison"));
+        assertTrue(cmpOut.contains("P95 Acquire Wait"));
+
+        // 3. check: Before fails strict CI gate (exit 1), After passes (exit 0)
+        outBuf.reset();
+        int failCode = ScreeServerMain.executeCli(
+                new String[]{"check", beforeFile.toString(), "--max-failed-acquires", "0", "--max-n-plus-one", "0", "--require-complete"},
+                new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+                new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+        assertEquals(1, failCode);
+        assertTrue(outBuf.toString(StandardCharsets.UTF_8).contains("FAIL"));
+
+        outBuf.reset();
+        int passCode = ScreeServerMain.executeCli(
+                new String[]{"check", afterFile.toString(), "--max-p95-wait-ms", "10", "--max-failed-acquires", "0",
+                        "--max-n-plus-one", "0", "--max-osiv", "0", "--max-lock-waits", "0", "--require-complete"},
+                new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+                new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+        assertEquals(0, passCode);
+        assertTrue(outBuf.toString(StandardCharsets.UTF_8).contains("PASS"));
     }
 }

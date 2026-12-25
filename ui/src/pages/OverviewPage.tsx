@@ -1,5 +1,6 @@
-import { AlertTriangle, ArrowUpRight, CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, CheckCircle2, FileText } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { api } from '../api/client';
 import { useOverview } from '../api/queries';
 import { AttributionBar, CompletenessBadge, ErrorBanner } from '../components/common/CommonBadges';
 import { categoryColor, formatMs, formatNanosAsMs, formatPercent } from '../components/common/format';
@@ -104,6 +105,15 @@ export function OverviewPage() {
             </span>
           )}
           <CompletenessBadge status={o.status} completeness={o.completeness} />
+          <a
+            className="btn btn-sm"
+            href={api.markdownReportUrl(o.captureId)}
+            download
+            title={locale === 'ko' ? 'Markdown 분석 리포트(.md) 다운로드' : 'Download Markdown report (.md)'}
+          >
+            <FileText size={12} />
+            Markdown
+          </a>
         </div>
       </div>
 

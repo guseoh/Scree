@@ -1,0 +1,79 @@
+package io.github.guseoh.scree.analyzer;
+
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
+import io.github.guseoh.scree.analyzer.model.CompareReport;
+import io.github.guseoh.scree.core.event.CaptureEndEvent;
+import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.HttpRequestEvent;
+import io.github.guseoh.scree.core.event.JdbcCommitEvent;
+import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
+import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
+import io.github.guseoh.scree.core.event.LeaseReleaseEvent;
+import io.github.guseoh.scree.core.event.ScreeEvent;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MarkdownReportAndCiGateTest {
+    private static final long MS = 1_000_000L;
+
+    @Test
+    void exportsMarkdownAndTextReportsAndEvaluatesCiGateThresholds() {
+        AnalyzedCapture slow = CaptureAnalyzer.analyze(buildSample("cap-slow", "Before", 6, 80), 5);
+        AnalyzedCapture fast = CaptureAnalyzer.analyze(buildSample("cap-fast", "After", 1, 5), 5);
+
+        String md = MarkdownReportExporter.exportCapture(slow);
+        assertTrue(md.contains("# Scree Connection Pool Analysis — Before"));
+        assertTrue(md.contains("## Key Metrics"));
+        assertTrue(md.contains("## Exclusive Lease Time Attribution"));
+        assertTrue(md.contains("## Top SQL Hotspots"));
+
+        CompareReport cmp = CompareEngine.compare(slow, fast);
+        String cmpMd = MarkdownReportExporter.exportCompare(cmp);
+        assertTrue(cmpMd.contains("# Scree Before-After Comparison"));
+        assertTrue(cmpMd.contains("P95 Acquire Wait"));
+        assertTrue(cmpMd.contains("IMPROVED"));
+
+        String text = MarkdownReportExporter.exportTextSummary(fast);
+        assertTrue(text.contains("Scree Analysis: After"));
+
+        var strict = new CiGateEvaluator.Thresholds(20.0, 50.0, 0L, 0L, 0L, 0L, true);
+        var failed = CiGateEvaluator.evaluate(slow.overview(), strict);
+        assertFalse(failed.passed());
+        assertTrue(failed.violations().stream().anyMatch(v -> "p95AcquireWaitMs".equals(v.metric())));
+        assertTrue(failed.violations().stream().anyMatch(v -> "nPlusOneSuspectedLeases".equals(v.metric())));
+
+        var passed = CiGateEvaluator.evaluate(fast.overview(), strict);
+        assertTrue(passed.passed(), () -> "Expected pass, got violations: " + passed.violations());
+    }
+
+    private static List<ScreeEvent> buildSample(String cid, String label, int repeats, long waitMs) {
+        List<ScreeEvent> events = new ArrayList<>();
+        long eid = 0;
+        events.add(new CaptureStartEvent(2, cid, ++eid, "CAPTURE_START", 0, 0, 0,
+                label, List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                "hikari", 4, "NORMALIZED", null, 1024, 2000));
+        events.add(new LeaseAcquireEvent(2, cid, ++eid, "LEASE_ACQUIRE", 0, waitMs * MS, waitMs * MS,
+                10, 1L, 100L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", 11L, null));
+        long c = waitMs * MS + 2 * MS;
+        for (int i = 0; i < repeats; i++) {
+            events.add(new JdbcExecuteEvent(2, cid, ++eid, "JDBC_EXECUTE", c, c + 4 * MS, 4 * MS,
+                    10, 1L, 100L, "hikari", 1L, "executeQuery", 1L, 100L,
+                    "fp1", "SELECT * FROM items WHERE id = ?", "SELECT", "SUCCESS", null));
+            c += 5 * MS;
+        }
+        events.add(new JdbcCommitEvent(2, cid, ++eid, "JDBC_COMMIT", c, c + 2 * MS, 2 * MS,
+                10, 1L, 100L, "hikari", 1L, "commit", 1L, 100L, "SUCCESS", null));
+        c += 3 * MS;
+        events.add(new LeaseReleaseEvent(2, cid, ++eid, "LEASE_RELEASE", c, c + MS, MS,
+                10, 1L, null, "hikari", 1L, "close", 1L, 100L, "SUCCESS", null));
+        events.add(new HttpRequestEvent(2, cid, ++eid, "HTTP_REQUEST", 0, c + 2 * MS, c + 2 * MS,
+                10, 1L, null, "GET", "/api/items", 200, "SUCCESS", null));
+        events.add(new CaptureEndEvent(2, cid, ++eid, "CAPTURE_END", c + 2 * MS, c + 3 * MS, MS,
+                "COMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false));
+        return events;
+    }
+}
