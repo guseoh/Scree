@@ -127,7 +127,7 @@ export function TimelinePage({
   const failedAcquires = live ? filteredLiveFailed : timelineQuery.data?.failedAcquires ?? [];
   const pollGaps = live ? liveStream.pollGaps : timelineQuery.data?.pollGaps ?? [];
 
-  const fullDuration = Math.max(timelineQuery.data?.captureDurationNanos ?? 0, 1_000_000_000);
+  const fullDuration = Math.max(timelineQuery.data?.captureDurationNanos ?? 0, 1_000_000);
   const activeFrom = live
     ? autoScroll
       ? liveStart
@@ -270,16 +270,6 @@ export function TimelinePage({
             />
             {t.onlyContended}
           </label>
-
-          <input
-            type="search"
-            className="input"
-            style={{ width: 170, padding: '4px 8px', fontSize: 12 }}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={locale === 'ko' ? 'Lease # / 라우트 강조...' : 'Highlight #lease / route...'}
-            aria-label={locale === 'ko' ? 'Lease 또는 라우트 강조 검색' : 'Highlight lease or route'}
-          />
 
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, cursor: 'pointer', color: 'var(--text-secondary)' }}>
             <input
