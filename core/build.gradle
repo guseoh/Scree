@@ -1,11 +1,25 @@
 plugins {
     id 'java-library'
+    id 'maven-publish'
+}
+
+base {
+    archivesName = 'scree-core'
 }
 
 dependencies {
     testImplementation platform(springBootBom)
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            artifactId = 'scree-core'
+        }
+    }
 }
 
 test {

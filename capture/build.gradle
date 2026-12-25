@@ -1,5 +1,10 @@
 plugins {
     id 'java-library'
+    id 'maven-publish'
+}
+
+base {
+    archivesName = 'scree-capture'
 }
 
 dependencies {
@@ -15,6 +20,19 @@ dependencies {
     testImplementation 'jakarta.servlet:jakarta.servlet-api'
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            artifactId = 'scree-capture'
+            versionMapping {
+                usage('java-api') { fromResolutionOf('runtimeClasspath') }
+                usage('java-runtime') { fromResolutionResult() }
+            }
+        }
+    }
 }
 
 test {
