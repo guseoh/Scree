@@ -1,5 +1,6 @@
 package io.github.guseoh.scree.server.store;
 
+import io.github.guseoh.scree.analyzer.LockCorrelationEngine.LockContentionView;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
 import io.github.guseoh.scree.analyzer.model.CompareReport;
@@ -42,6 +43,8 @@ public interface CaptureStore extends AutoCloseable {
                                         String routeFilter, boolean onlyContended, int limit);
 
     Optional<LeaseDetailView> findLeaseDetail(String captureId, long leaseId);
+
+    Optional<LockContentionView> findLocks(String captureId);
 
     List<SqlHotspotView> findSqlHotspots(String captureId, String sortBy, int nPlusOneThreshold);
 

@@ -30,6 +30,7 @@ public final class CaptureController implements AutoCloseable {
     private final Integer maxPoolSize;
     private final PoolMetricsSupplier poolMetrics;
     private final Duration drainTimeout;
+    private final MySqlLockPoller.MonitorConnectionFactory monitorConnectionFactory;
     private final ScheduledExecutorService scheduler;
     private final Object lifecycleLock = new Object();
     private final AtomicReference<CaptureSession> active = new AtomicReference<>();
@@ -37,21 +38,29 @@ public final class CaptureController implements AutoCloseable {
     private volatile State state = State.IDLE;
     private volatile Integer activeDurationLimitSec;
     private volatile ScheduledFuture<?> autoStopTask;
+    private volatile MySqlLockPoller activePoller;
     private volatile StopResult lastCompleted;
 
     public CaptureController(Path capturesDir, String appName, String poolName,
                              Integer maxPoolSize, PoolMetricsSupplier poolMetrics) {
-        this(capturesDir, appName, poolName, maxPoolSize, poolMetrics, CaptureConfig.DEFAULT_DRAIN_TIMEOUT);
+        this(capturesDir, appName, poolName, maxPoolSize, poolMetrics, CaptureConfig.DEFAULT_DRAIN_TIMEOUT, null);
     }
 
     public CaptureController(Path capturesDir, String appName, String poolName,
                              Integer maxPoolSize, PoolMetricsSupplier poolMetrics, Duration drainTimeout) {
+        this(capturesDir, appName, poolName, maxPoolSize, poolMetrics, drainTimeout, null);
+    }
+
+    public CaptureController(Path capturesDir, String appName, String poolName,
+                             Integer maxPoolSize, PoolMetricsSupplier poolMetrics, Duration drainTimeout,
+                             MySqlLockPoller.MonitorConnectionFactory monitorConnectionFactory) {
         this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath();
         this.appName = appName;
         this.poolName = poolName;
         this.maxPoolSize = maxPoolSize;
         this.poolMetrics = poolMetrics == null ? PoolMetricsSupplier.NONE : poolMetrics;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
+        this.monitorConnectionFactory = monitorConnectionFactory;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = Thread.ofPlatform().daemon().name("scree-capture-timer").unstarted(runnable);
             return thread;
@@ -76,7 +85,11 @@ public final class CaptureController implements AutoCloseable {
             SqlFingerprintMode mode = request.sqlFingerprintMode() == null
                     ? SqlFingerprintMode.NORMALIZED : request.sqlFingerprintMode();
             Integer pollInterval = (request.lockPolling() != null && request.lockPolling().enabled())
-                    ? request.lockPolling().intervalMs() : null;
+                    ? MySqlLockPoller.clampInterval(
+                            request.lockPolling().intervalMs() == null
+                                    ? MySqlLockPoller.DEFAULT_INTERVAL_MS
+                                    : request.lockPolling().intervalMs())
+                    : null;
             CaptureConfig config = new CaptureConfig(
                     request.label(),
                     request.tags(),
@@ -98,6 +111,11 @@ public final class CaptureController implements AutoCloseable {
             }
             active.set(session);
             activeDurationLimitSec = request.durationSeconds();
+            if (pollInterval != null && monitorConnectionFactory != null) {
+                MySqlLockPoller poller = new MySqlLockPoller(session, monitorConnectionFactory, pollInterval);
+                activePoller = poller;
+                poller.start();
+            }
             state = State.CAPTURING;
             if (request.durationSeconds() != null && request.durationSeconds() > 0) {
                 autoStopTask = scheduler.schedule(this::stopQuietly, request.durationSeconds(), TimeUnit.SECONDS);
@@ -108,6 +126,7 @@ public final class CaptureController implements AutoCloseable {
 
     public StopResult stop() {
         CaptureSession session;
+        MySqlLockPoller poller;
         synchronized (lifecycleLock) {
             session = active.get();
             if (session == null) {
@@ -119,8 +138,14 @@ public final class CaptureController implements AutoCloseable {
             if (timer != null) {
                 timer.cancel(false);
             }
+            poller = activePoller;
+            activePoller = null;
             active.set(null);
             activeDurationLimitSec = null;
+        }
+        // Stop poller before sealing session so the final poll sample drains cleanly with inFlight == 0.
+        if (poller != null) {
+            poller.close();
         }
         session.close();
         CaptureSession.Summary summary = session.summary();

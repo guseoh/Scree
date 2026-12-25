@@ -16,6 +16,8 @@ testing {
             useJUnitJupiter()
             dependencies {
                 implementation project()
+                implementation project(':analyzer')
+                implementation project(':server')
                 implementation platform(springBootBom)
                 implementation 'com.mysql:mysql-connector-j'
                 implementation 'org.testcontainers:testcontainers-mysql'

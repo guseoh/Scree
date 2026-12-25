@@ -3,6 +3,10 @@ package io.github.guseoh.scree.capture;
 import com.mysql.cj.jdbc.JdbcConnection;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
+import io.github.guseoh.scree.core.event.SqlFingerprintMode;
+import io.github.guseoh.scree.server.ingest.JsonlTailIngester;
+import io.github.guseoh.scree.server.store.SqliteCaptureStore;
 import io.github.guseoh.scree.testbed.TestbedApplication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +30,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -271,6 +280,228 @@ class TestbedMysqlTest {
             assertTrue(positiveControl.bytesWritten() > after.bytesWritten());
             assertTrue(queryString(observer, "SELECT VERSION()").startsWith("8.4.9"));
         }
+    }
+
+    @Test
+    void correlatesControlledInnodbRowLockBetweenTwoLeases() throws Exception {
+        ensureLockTestRow(9001);
+        Path eventsPath = temp.resolve("lock-two-leases.jsonl");
+        Path dbPath = temp.resolve("lock-two-leases.db");
+        CaptureConfig config = new CaptureConfig("innodb-lock-two", List.of("phase3"), 2048, DRAIN,
+                Duration.ofMillis(50), 128, SqlFingerprintMode.NORMALIZED, "scree-lock-pool", 2, 30);
+
+        String captureId;
+        long blockerConnId;
+        long waiterConnId;
+        try (HikariDataSource pool = createPoolWithSize(2, 5_000L);
+             CaptureSession session = CaptureSession.open(eventsPath, config);
+             MySqlLockPoller poller = new MySqlLockPoller(session,
+                     () -> DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", MYSQL.getPassword()), 30);
+             ExecutorService exec = Executors.newFixedThreadPool(2)) {
+            captureId = session.captureId();
+            InstrumentedDataSource ds = new InstrumentedDataSource(pool, pool.getPoolName(), session);
+            poller.start();
+
+            CountDownLatch blockerLocked = new CountDownLatch(1);
+            CountDownLatch waiterReady = new CountDownLatch(1);
+
+            Future<Long> blocker = exec.submit(() -> {
+                try (Connection conn = ds.getConnection()) {
+                    conn.setAutoCommit(false);
+                    long cid = conn.unwrap(JdbcConnection.class).getId();
+                    try (PreparedStatement ps = conn.prepareStatement("SELECT entry_value FROM entries WHERE id = ? FOR UPDATE")) {
+                        ps.setInt(1, 9001);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            assertTrue(rs.next());
+                        }
+                    }
+                    blockerLocked.countDown();
+                    assertTrue(waiterReady.await(5, TimeUnit.SECONDS));
+                    Thread.sleep(450); // hold row lock long enough for deterministic 30ms polling
+                    conn.commit();
+                    return cid;
+                }
+            });
+
+            Future<Long> waiter = exec.submit(() -> {
+                assertTrue(blockerLocked.await(5, TimeUnit.SECONDS));
+                try (Connection conn = ds.getConnection()) {
+                    conn.setAutoCommit(false);
+                    long cid = conn.unwrap(JdbcConnection.class).getId();
+                    waiterReady.countDown();
+                    try (PreparedStatement ps = conn.prepareStatement("UPDATE entries SET entry_value = ? WHERE id = ?")) {
+                        ps.setString(1, "updated-after-lock");
+                        ps.setInt(2, 9001);
+                        assertEquals(1, ps.executeUpdate());
+                    }
+                    conn.commit();
+                    return cid;
+                }
+            });
+
+            blockerConnId = blocker.get(15, TimeUnit.SECONDS);
+            waiterConnId = waiter.get(15, TimeUnit.SECONDS);
+            assertNotEquals(blockerConnId, waiterConnId);
+            poller.close();
+        }
+
+        try (SqliteCaptureStore store = new SqliteCaptureStore(dbPath)) {
+            store.initialize();
+            try (JsonlTailIngester ingester = new JsonlTailIngester(captureId, eventsPath, store, null, null)) {
+                assertTrue(ingester.pollOnce());
+            }
+            var analyzed = CaptureAnalyzer.analyzeFile(eventsPath);
+            assertEquals("COMPLETE", analyzed.overview().completeness());
+            assertTrue(analyzed.lockPollSamples().size() >= 3);
+            assertFalse(analyzed.lockWaitEdges().isEmpty(), "Expected at least one InnoDB lock wait observation");
+
+            var locks = store.findLocks(captureId).orElseThrow();
+            assertTrue(locks.polling().enabled());
+            assertEquals(30, locks.polling().configuredIntervalMs());
+            assertFalse(locks.edges().isEmpty());
+            var edge = locks.edges().getFirst();
+            assertEquals("MATCHED", edge.waiterMappingStatus());
+            assertEquals("MATCHED", edge.blockerMappingStatus());
+            assertEquals("entries", edge.lockTable());
+            assertEquals("RECORD", edge.lockType());
+
+            var waiterLease = analyzed.leases().stream()
+                    .filter(l -> Long.valueOf(waiterConnId).equals(l.mysqlConnectionId()))
+                    .findFirst().orElseThrow();
+            assertTrue(waiterLease.hasLockWait());
+            var detail = store.findLeaseDetail(captureId, waiterLease.leaseId()).orElseThrow();
+            // Non-subtraction & exclusive attribution invariant
+            assertEquals(detail.durationNanos(), detail.slices().stream().mapToLong(s -> s.durationNanos()).sum());
+            long execNanos = detail.operations().stream()
+                    .filter(o -> "JDBC_EXECUTE".equals(o.category()))
+                    .mapToLong(o -> o.durationNanos()).sum();
+            assertTrue(execNanos >= Duration.ofMillis(200).toNanos(),
+                    "JDBC_EXECUTE duration must retain full observed wait without subtracting lock estimate");
+        }
+    }
+
+    @Test
+    void marksExternalUninstrumentedBlockerAsUnmatched() throws Exception {
+        ensureLockTestRow(9002);
+        Path eventsPath = temp.resolve("lock-external-blocker.jsonl");
+        Path dbPath = temp.resolve("lock-external-blocker.db");
+        CaptureConfig config = new CaptureConfig("innodb-lock-ext", List.of("phase3"), 2048, DRAIN,
+                Duration.ofMillis(50), 128, SqlFingerprintMode.NORMALIZED, "scree-lock-ext", 1, 30);
+
+        String captureId;
+        long externalConnId;
+        try (HikariDataSource pool = createPoolWithSize(1, 5_000L);
+             CaptureSession session = CaptureSession.open(eventsPath, config);
+             MySqlLockPoller poller = new MySqlLockPoller(session,
+                     () -> DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", MYSQL.getPassword()), 30);
+             ExecutorService exec = Executors.newFixedThreadPool(2)) {
+            captureId = session.captureId();
+            InstrumentedDataSource ds = new InstrumentedDataSource(pool, pool.getPoolName(), session);
+            poller.start();
+
+            CountDownLatch locked = new CountDownLatch(1);
+            CountDownLatch waiterReady = new CountDownLatch(1);
+
+            Future<Long> externalBlocker = exec.submit(() -> {
+                try (Connection raw = applicationConnection()) {
+                    raw.setAutoCommit(false);
+                    long cid = raw.unwrap(JdbcConnection.class).getId();
+                    try (PreparedStatement ps = raw.prepareStatement("SELECT entry_value FROM entries WHERE id = ? FOR UPDATE")) {
+                        ps.setInt(1, 9002);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            assertTrue(rs.next());
+                        }
+                    }
+                    locked.countDown();
+                    assertTrue(waiterReady.await(5, TimeUnit.SECONDS));
+                    Thread.sleep(450);
+                    raw.commit();
+                    return cid;
+                }
+            });
+
+            Future<Void> waiter = exec.submit(() -> {
+                assertTrue(locked.await(5, TimeUnit.SECONDS));
+                try (Connection conn = ds.getConnection()) {
+                    conn.setAutoCommit(false);
+                    waiterReady.countDown();
+                    try (PreparedStatement ps = conn.prepareStatement("UPDATE entries SET entry_value = ? WHERE id = ?")) {
+                        ps.setString(1, "updated-ext");
+                        ps.setInt(2, 9002);
+                        assertEquals(1, ps.executeUpdate());
+                    }
+                    conn.commit();
+                }
+                return null;
+            });
+
+            externalConnId = externalBlocker.get(15, TimeUnit.SECONDS);
+            waiter.get(15, TimeUnit.SECONDS);
+            poller.close();
+        }
+
+        try (SqliteCaptureStore store = new SqliteCaptureStore(dbPath)) {
+            store.initialize();
+            try (JsonlTailIngester ingester = new JsonlTailIngester(captureId, eventsPath, store, null, null)) {
+                assertTrue(ingester.pollOnce());
+            }
+            var locks = store.findLocks(captureId).orElseThrow();
+            assertFalse(locks.edges().isEmpty());
+            var edge = locks.edges().getFirst();
+            assertEquals("MATCHED", edge.waiterMappingStatus());
+            assertEquals("UNMATCHED", edge.blockerMappingStatus());
+            assertTrue(locks.nodes().stream()
+                    .anyMatch(n -> "EXTERNAL_SESSION".equals(n.kind()) && n.mysqlConnectionId() == externalConnId));
+        }
+    }
+
+    @Test
+    void isolatesLockPollerFailuresFromApplicationJdbc() throws Exception {
+        ensureLockTestRow(9001);
+        Path eventsPath = temp.resolve("lock-poller-fail.jsonl");
+        CaptureConfig config = new CaptureConfig("lock-fail", List.of("phase3"), 512, DRAIN,
+                Duration.ofMillis(50), 64, SqlFingerprintMode.NORMALIZED, "scree-fail", 1, 30);
+
+        try (HikariDataSource pool = createPoolWithSize(1, 2_000L);
+             CaptureSession session = CaptureSession.open(eventsPath, config);
+             MySqlLockPoller poller = new MySqlLockPoller(session, () -> {
+                 throw new SQLException("SELECT command denied to user", "42000", 1142);
+             }, 30)) {
+            poller.pollOnce();
+            InstrumentedDataSource ds = new InstrumentedDataSource(pool, pool.getPoolName(), session);
+            try (Connection conn = ds.getConnection()) {
+                assertEquals(1L, queryLong(conn, "SELECT 1"));
+            }
+            poller.close();
+        }
+        List<JsonNode> events = completeEvents(eventsPath);
+        JsonNode sample = one(events, "LOCK_POLL_SAMPLE");
+        assertEquals("FAILURE", sample.path("outcome").asString());
+        assertEquals("42000", sample.path("error").path("sqlState").asString());
+        assertEquals(1142, sample.path("error").path("vendorCode").asInt());
+        assertFalse(Files.readString(eventsPath).contains("denied to user"));
+        assertEquals("SUCCESS", one(events, "JDBC_EXECUTE").path("outcome").asString());
+    }
+
+    private static void ensureLockTestRow(int id) throws SQLException {
+        try (Connection conn = applicationConnection(); Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE IF NOT EXISTS entries (id INT PRIMARY KEY, entry_value VARCHAR(100) NOT NULL)");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT IGNORE INTO entries (id, entry_value) VALUES (?, 'lock-seed')")) {
+                ps.setInt(1, id);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private static HikariDataSource createPoolWithSize(int size, long timeoutMs) {
+        HikariConfig config = new HikariConfig();
+        config.setPoolName("scree-lock-test");
+        config.setJdbcUrl(MYSQL.getJdbcUrl());
+        config.setUsername(MYSQL.getUsername());
+        config.setPassword(MYSQL.getPassword());
+        config.setMaximumPoolSize(size);
+        config.setConnectionTimeout(timeoutMs);
+        return new HikariDataSource(config);
     }
 
     private static ServerTraffic traffic(Connection observer, long id) throws SQLException {
