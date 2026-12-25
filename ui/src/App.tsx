@@ -33,7 +33,7 @@ function AppShell() {
 
   const [selectedCaptureId, setSelectedCaptureId] = useState<string | undefined>(undefined);
   const [trackedLiveCaptureId, setTrackedLiveCaptureId] = useState<string | undefined>(undefined);
-  const [inspectorLeaseId, setInspectorLeaseId] = useState<number | null>(null);
+  const [inspectorTarget, setInspectorTarget] = useState<{ captureId: string; leaseId: number } | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark',
   );
@@ -41,6 +41,8 @@ function AppShell() {
   const routeCaptureId = matchCap?.params.id;
   const routeSection = matchCap?.params.section;
   const activeCaptureId = routeCaptureId ?? selectedCaptureId ?? capturesQuery.data?.[0]?.captureId;
+  const inspectorLeaseId =
+    inspectorTarget && inspectorTarget.captureId === activeCaptureId ? inspectorTarget.leaseId : null;
 
   useEffect(() => {
     if (routeCaptureId && routeCaptureId !== selectedCaptureId) {
@@ -49,7 +51,7 @@ function AppShell() {
   }, [routeCaptureId, selectedCaptureId]);
 
   useEffect(() => {
-    setInspectorLeaseId(null);
+    setInspectorTarget((prev) => (prev && prev.captureId !== activeCaptureId ? null : prev));
   }, [activeCaptureId]);
 
   useEffect(() => {
@@ -121,9 +123,17 @@ function AppShell() {
     },
   });
 
+  const openLease = (leaseId: number, captureId = activeCaptureId) => {
+    if (!captureId) return;
+    if (captureId !== selectedCaptureId && !routeCaptureId) {
+      setSelectedCaptureId(captureId);
+    }
+    setInspectorTarget({ captureId, leaseId });
+  };
+
   const handleSelectCapture = (id: string) => {
     setSelectedCaptureId(id);
-    setInspectorLeaseId(null);
+    setInspectorTarget(null);
     if (routeCaptureId) {
       const section =
         routeSection === 'timeline' || routeSection === 'locks' || routeSection === 'sql'
@@ -164,7 +174,7 @@ function AppShell() {
                 <CaptureControlPage
                   activeCaptureId={activeCaptureId}
                   onSelectCapture={setSelectedCaptureId}
-                  onOpenLease={setInspectorLeaseId}
+                  onOpenLease={(leaseId, captureId) => openLease(leaseId, captureId)}
                   liveStream={liveStream}
                 />
               }
@@ -177,17 +187,17 @@ function AppShell() {
                   isLiveForCapture={isLiveForCapture}
                   liveStream={liveStream}
                   selectedLeaseId={inspectorLeaseId}
-                  onSelectLease={setInspectorLeaseId}
+                  onSelectLease={(leaseId) => openLease(leaseId)}
                 />
               }
             />
             <Route
               path="/captures/:id/locks"
-              element={<LocksPage onSelectLease={setInspectorLeaseId} />}
+              element={<LocksPage onSelectLease={(leaseId) => openLease(leaseId)} />}
             />
             <Route
               path="/captures/:id/sql"
-              element={<SqlPage onSelectLease={setInspectorLeaseId} />}
+              element={<SqlPage onSelectLease={(leaseId) => openLease(leaseId)} />}
             />
             <Route path="/compare" element={<ComparePage />} />
             <Route path="*" element={<Navigate to="/captures" replace />} />
@@ -198,8 +208,8 @@ function AppShell() {
           captureId={activeCaptureId}
           leaseId={inspectorLeaseId}
           isLive={Boolean(activeCaptureId && isLiveForCapture(activeCaptureId))}
-          onClose={() => setInspectorLeaseId(null)}
-          onSelectLease={setInspectorLeaseId}
+          onClose={() => setInspectorTarget(null)}
+          onSelectLease={(leaseId) => openLease(leaseId)}
         />
       </div>
     </div>

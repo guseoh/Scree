@@ -21,7 +21,7 @@ export function CaptureControlPage({
 }: {
   activeCaptureId?: string;
   onSelectCapture: (id: string | undefined) => void;
-  onOpenLease: (leaseId: number) => void;
+  onOpenLease: (leaseId: number, captureId?: string) => void;
   liveStream: LiveStreamResult;
 }) {
   const navigate = useNavigate();
@@ -184,10 +184,7 @@ export function CaptureControlPage({
               fromNanos={liveWindowStart}
               toNanos={liveWindowEnd}
               height={220}
-              onSelectLease={(leaseId) => {
-                onSelectCapture(liveCapId);
-                onOpenLease(leaseId);
-              }}
+              onSelectLease={(leaseId) => onOpenLease(leaseId, liveCapId)}
             />
           </div>
           <LiveAlertFeed alerts={liveStream.alerts} onClear={liveStream.clearAlerts} />
