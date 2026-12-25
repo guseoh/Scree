@@ -20,13 +20,17 @@ public final class PerfettoExporter {
     private PerfettoExporter() {}
 
     public static String export(AnalyzedCapture capture) {
+        return export(capture.leases(), capture.timeSlices());
+    }
+
+    public static String export(List<ConnectionLeaseRecord> leases, List<LeaseTimeSliceRecord> timeSlices) {
         List<PerfettoEvent> traceEvents = new ArrayList<>();
         int pid = 1;
         Map<Long, List<LeaseTimeSliceRecord>> slicesByLease = new LinkedHashMap<>();
-        for (LeaseTimeSliceRecord slice : capture.timeSlices()) {
+        for (LeaseTimeSliceRecord slice : timeSlices) {
             slicesByLease.computeIfAbsent(slice.leaseId(), ignored -> new ArrayList<>()).add(slice);
         }
-        for (ConnectionLeaseRecord lease : capture.leases()) {
+        for (ConnectionLeaseRecord lease : leases) {
             long tid = lease.mysqlConnectionId() != null ? lease.mysqlConnectionId() : 0L;
             String label = lease.routeTemplate() != null
                     ? "Lease#" + lease.leaseId() + " " + lease.routeTemplate()

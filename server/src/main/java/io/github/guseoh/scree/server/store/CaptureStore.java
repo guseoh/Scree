@@ -50,6 +50,8 @@ public interface CaptureStore extends AutoCloseable {
 
     CompareReport compare(String baseCaptureId, String targetCaptureId);
 
+    Optional<String> exportPerfetto(String captureId);
+
     AnalyzedCapture reindex(String captureId, Path eventsPath) throws IOException;
 
     @Override

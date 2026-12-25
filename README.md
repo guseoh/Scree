@@ -103,8 +103,15 @@ scree.lock-polling.enabled=true
 
 ### 3. Launch the local Scree server & Web UI
 
+Run directly via Gradle, or install the standalone `scree` CLI distribution (with bundled UI and `--enable-native-access`):
+
 ```sh
+# Option A: Gradle run
 sh ./gradlew --no-daemon :server:runServer
+
+# Option B: Standalone CLI distribution
+sh ./gradlew --no-daemon :server:installDist
+./server/build/install/scree/bin/scree serve
 ```
 
 Open `http://127.0.0.1:19420` in your browser, start a short capture during your load test, watch the live pool timeline, stop, and compare Before-After runs.

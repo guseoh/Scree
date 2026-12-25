@@ -1,5 +1,12 @@
 plugins {
     id 'java-library'
+    id 'application'
+}
+
+application {
+    applicationName = 'scree'
+    mainClass = 'io.github.guseoh.scree.server.ScreeServerMain'
+    applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
 }
 
 dependencies {
@@ -22,6 +29,13 @@ processResources {
         from(uiDist) {
             into 'static'
         }
+    }
+}
+
+jar {
+    manifest {
+        attributes 'Implementation-Title': 'scree-server',
+                'Implementation-Version': project.version
     }
 }
 

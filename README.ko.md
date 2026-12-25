@@ -98,8 +98,15 @@ scree.lock-polling.enabled=true
 
 ### 3. 로컬 Scree 웹 서버 실행
 
+Gradle로 바로 실행하거나, UI가 내장된 독립 실행 `scree` CLI 배포판을 생성해 실행할 수 있습니다.
+
 ```powershell
+# 방법 A: Gradle 실행
 .\gradlew.bat --no-daemon :server:runServer
+
+# 방법 B: 독립 실행 CLI 배포판 생성 및 실행
+.\gradlew.bat --no-daemon :server:installDist
+.\server\build\install\scree\bin\scree.bat serve
 ```
 
 브라우저에서 `http://127.0.0.1:19420`에 접속해 부하 테스트 중 캡처를 Start/Stop하고, 라이브 타임라인과 튜닝 전후 Compare 리포트를 확인합니다.

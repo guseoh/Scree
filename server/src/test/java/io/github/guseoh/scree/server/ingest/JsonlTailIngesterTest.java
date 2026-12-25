@@ -88,6 +88,7 @@ class JsonlTailIngesterTest {
             try (JsonlTailIngester resumed = new JsonlTailIngester("kor-1", eventsPath, store, null, null)) {
                 assertTrue(resumed.pollOnce());
                 assertTrue(resumed.isFinalized());
+                assertFalse(resumed.wasFinalizedFromStream(), "Resumed mid-file ingester should stream-analyze from disk");
             }
 
             CaptureSummaryView summary = store.findCapture("kor-1").orElseThrow();
@@ -128,6 +129,7 @@ class JsonlTailIngesterTest {
                     Thread.sleep(25);
                 }
                 assertTrue(ingester.isFinalized(), "Ingester should finalize after CAPTURE_END");
+                assertTrue(ingester.wasFinalizedFromStream(), "Fresh live capture should finalize from streaming accumulator without disk re-read");
             }
 
             var overview = store.findOverview(captureId).orElseThrow();
