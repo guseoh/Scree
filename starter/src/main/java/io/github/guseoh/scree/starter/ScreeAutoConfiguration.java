@@ -6,7 +6,9 @@ import io.github.guseoh.scree.capture.CaptureController;
 import io.github.guseoh.scree.capture.CaptureHttpClientInterceptor;
 import io.github.guseoh.scree.capture.CaptureRequestFilter;
 import io.github.guseoh.scree.capture.CaptureSession;
+import io.github.guseoh.scree.capture.LockPoller;
 import io.github.guseoh.scree.capture.MySqlLockPoller;
+import io.github.guseoh.scree.capture.PostgresLockPoller;
 import io.github.guseoh.scree.core.event.SqlFingerprintMode;
 import jakarta.servlet.Filter;
 import org.slf4j.Logger;
@@ -131,13 +133,13 @@ public class ScreeAutoConfiguration {
             Environment env,
             ScreePoolRegistry poolRegistry) {
         String appName = env.getProperty("spring.application.name", "spring-boot-app");
-        return new CaptureController(
+        return CaptureController.withPollerFactory(
                 properties.getCaptures().getDir(),
                 appName,
                 poolRegistry::poolInfo,
                 poolRegistry::poolMetrics,
                 properties.getDrainTimeout(),
-                () -> resolveMonitorFactory(properties.getLockPolling(), env, poolRegistry)
+                () -> resolveLockPollerFactory(properties.getLockPolling(), env, poolRegistry)
         );
     }
 
@@ -172,7 +174,7 @@ public class ScreeAutoConfiguration {
         return session;
     }
 
-    private static MySqlLockPoller.MonitorConnectionFactory resolveMonitorFactory(
+    private static LockPoller.Factory resolveLockPollerFactory(
             ScreeProperties.LockPolling cfg,
             Environment env,
             ScreePoolRegistry poolRegistry) {
@@ -182,7 +184,12 @@ public class ScreeAutoConfiguration {
         ScreePoolRegistry.JdbcCredentials creds = poolRegistry.jdbcCredentials();
         String url = firstNonBlank(cfg.getUrl(), creds == null ? null : creds.url(),
                 env.getProperty("spring.datasource.url"));
-        if (url == null || !url.startsWith("jdbc:mysql:")) {
+        if (url == null) {
+            return null;
+        }
+        boolean isMysql = url.startsWith("jdbc:mysql:");
+        boolean isPostgres = url.startsWith("jdbc:postgresql:");
+        if (!isMysql && !isPostgres) {
             return null;
         }
         String user = firstNonBlank(cfg.getUsername(), creds == null ? null : creds.username(),
@@ -190,7 +197,10 @@ public class ScreeAutoConfiguration {
         String pass = cfg.getPassword() != null ? cfg.getPassword()
                 : (creds != null && creds.password() != null ? creds.password()
                 : env.getProperty("spring.datasource.password"));
-        return () -> DriverManager.getConnection(url, user, pass);
+        MySqlLockPoller.MonitorConnectionFactory factory = () -> DriverManager.getConnection(url, user, pass);
+        return isPostgres
+                ? (session, interval) -> new PostgresLockPoller(session, factory, interval)
+                : (session, interval) -> new MySqlLockPoller(session, factory, interval);
     }
 
     private static String firstNonBlank(String... values) {

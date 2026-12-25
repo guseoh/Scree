@@ -115,6 +115,7 @@ export interface TimelineLease {
   startOffsetNanos: number;
   endOffsetNanos: number;
   route: string | null;
+  poolName?: string | null;
   requestId: number | null;
   transactionId: number | null;
   txEndOffsetNanos: number | null;
@@ -148,6 +149,7 @@ export interface TimelineResponse {
   captureDurationNanos: number;
   window: { fromNanos: number; toNanos: number };
   truncated: boolean;
+  availablePools?: string[];
   lanes: TimelineLane[];
   failedAcquires: FailedAcquire[];
   pollGaps: PollGap[];

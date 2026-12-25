@@ -39,8 +39,13 @@ public interface CaptureStore extends AutoCloseable {
 
     Optional<CaptureOverview> findOverview(String captureId);
 
+    default Optional<TimelineView> findTimeline(String captureId, Long fromNanos, Long toNanos,
+                                                String routeFilter, boolean onlyContended, int limit) {
+        return findTimeline(captureId, fromNanos, toNanos, routeFilter, null, onlyContended, limit);
+    }
+
     Optional<TimelineView> findTimeline(String captureId, Long fromNanos, Long toNanos,
-                                        String routeFilter, boolean onlyContended, int limit);
+                                        String routeFilter, String poolFilter, boolean onlyContended, int limit);
 
     Optional<LeaseDetailView> findLeaseDetail(String captureId, long leaseId);
 

@@ -104,6 +104,7 @@ public final class ApiResponses {
             long captureDurationNanos,
             TimeWindow window,
             boolean truncated,
+            List<String> availablePools,
             List<TimelineLaneView> lanes,
             List<FailedAcquireView> failedAcquires,
             List<PollGapView> pollGaps
@@ -115,6 +116,7 @@ public final class ApiResponses {
                     tv.captureDurationNanos(),
                     new TimeWindow(tv.fromNanos(), tv.toNanos()),
                     tv.truncated(),
+                    tv.availablePools(),
                     tv.lanes(),
                     tv.failedAcquires(),
                     tv.pollGaps());

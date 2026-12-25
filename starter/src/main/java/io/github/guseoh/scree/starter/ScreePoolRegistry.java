@@ -8,64 +8,128 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.util.ClassUtils;
 
 import javax.sql.DataSource;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Thread-safe registry holding discovered HikariCP metadata without requiring HikariCP at runtime.
+ * Thread-safe multi-pool registry holding discovered HikariCP metadata (e.g. Primary + Read Replica)
+ * without requiring HikariCP at runtime.
  */
 public final class ScreePoolRegistry {
     private static final boolean HIKARI_PRESENT =
             ClassUtils.isPresent("com.zaxxer.hikari.HikariDataSource", ScreePoolRegistry.class.getClassLoader());
 
-    private final AtomicReference<RegisteredPool> registered = new AtomicReference<>();
+    private final Map<String, RegisteredPool> pools = Collections.synchronizedMap(new LinkedHashMap<>());
 
-    public void inspectAndRegister(DataSource dataSource) {
+    /**
+     * Inspects the given DataSource (unwrapping DelegatingDataSource chains), registers any
+     * discovered HikariDataSource, and returns its specific pool name (or null if not HikariCP).
+     */
+    public String inspectAndRegister(DataSource dataSource) {
         if (!HIKARI_PRESENT || dataSource == null) {
-            return;
+            return null;
         }
         DataSource cursor = dataSource;
         Set<DataSource> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         while (cursor != null && visited.add(cursor)) {
             RegisteredPool found = HikariSupport.tryInspect(cursor);
             if (found != null) {
-                registered.compareAndSet(null, found);
-                return;
+                String key = (found.poolName() != null && !found.poolName().isBlank())
+                        ? found.poolName() : "hikari-" + System.identityHashCode(cursor);
+                pools.putIfAbsent(key, found);
+                return found.poolName();
             }
             if (cursor instanceof DelegatingDataSource delegating) {
                 cursor = delegating.getTargetDataSource();
             } else {
-                return;
+                return null;
             }
         }
+        return null;
     }
 
     public String poolName() {
-        RegisteredPool pool = registered.get();
-        return pool == null ? null : pool.poolName();
+        List<RegisteredPool> snapshot = snapshotPools();
+        if (snapshot.isEmpty()) {
+            return null;
+        }
+        if (snapshot.size() == 1) {
+            return snapshot.getFirst().poolName();
+        }
+        return snapshot.getFirst().poolName() + " (+" + (snapshot.size() - 1) + ")";
+    }
+
+    public List<String> poolNames() {
+        List<RegisteredPool> snapshot = snapshotPools();
+        List<String> names = new ArrayList<>(snapshot.size());
+        for (RegisteredPool p : snapshot) {
+            if (p.poolName() != null && !p.poolName().isBlank()) {
+                names.add(p.poolName());
+            }
+        }
+        return List.copyOf(names);
     }
 
     public PoolInfo poolInfo() {
-        RegisteredPool pool = registered.get();
-        if (pool == null) {
+        List<RegisteredPool> snapshot = snapshotPools();
+        if (snapshot.isEmpty()) {
             return PoolInfo.UNKNOWN;
         }
-        return new PoolInfo(pool.poolName(), pool.maxPoolSize());
+        if (snapshot.size() == 1) {
+            RegisteredPool only = snapshot.getFirst();
+            return new PoolInfo(only.poolName(), only.maxPoolSize());
+        }
+        int totalMax = 0;
+        boolean anyMax = false;
+        for (RegisteredPool p : snapshot) {
+            if (p.maxPoolSize() != null) {
+                totalMax += p.maxPoolSize();
+                anyMax = true;
+            }
+        }
+        return new PoolInfo(poolName(), anyMax ? totalMax : null);
     }
 
     public PoolMetrics poolMetrics() {
-        RegisteredPool pool = registered.get();
-        if (pool == null) {
+        List<RegisteredPool> snapshot = snapshotPools();
+        if (snapshot.isEmpty()) {
             return PoolMetrics.UNKNOWN;
         }
-        return pool.metricsReader().read();
+        int totalActive = 0;
+        int totalPending = 0;
+        boolean anyMetric = false;
+        for (RegisteredPool p : snapshot) {
+            PoolMetrics m = p.metricsReader().read();
+            if (m.activeConnections() != null) {
+                totalActive += m.activeConnections();
+                anyMetric = true;
+            }
+            if (m.pendingThreads() != null) {
+                totalPending += m.pendingThreads();
+                anyMetric = true;
+            }
+        }
+        return anyMetric ? new PoolMetrics(totalActive, totalPending) : PoolMetrics.UNKNOWN;
     }
 
     public JdbcCredentials jdbcCredentials() {
-        RegisteredPool pool = registered.get();
-        return pool == null ? null : pool.credentials();
+        for (RegisteredPool p : snapshotPools()) {
+            if (p.credentials() != null && p.credentials().url() != null && !p.credentials().url().isBlank()) {
+                return p.credentials();
+            }
+        }
+        return null;
+    }
+
+    private List<RegisteredPool> snapshotPools() {
+        synchronized (pools) {
+            return List.copyOf(pools.values());
+        }
     }
 
     public record JdbcCredentials(String url, String username, String password) {}

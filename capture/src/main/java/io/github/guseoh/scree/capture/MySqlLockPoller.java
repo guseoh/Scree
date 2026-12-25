@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * monitoring connection (never sharing the application HikariCP pool).
  * Polling failures are isolated and recorded as FAILURE samples without impacting app JDBC calls.
  */
-public final class MySqlLockPoller implements AutoCloseable {
+public final class MySqlLockPoller implements LockPoller {
     public static final int DEFAULT_INTERVAL_MS = 50;
     public static final int MIN_INTERVAL_MS = 20;
     public static final int MAX_INTERVAL_MS = 500;
