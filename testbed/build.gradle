@@ -5,9 +5,10 @@ plugins {
 
 dependencies {
     implementation platform(springBootBom)
-    implementation project(':capture')
+    implementation project(':starter')
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 }
 
 testing {
@@ -22,6 +23,19 @@ testing {
                 implementation 'com.mysql:mysql-connector-j'
                 implementation 'org.testcontainers:testcontainers-mysql'
                 implementation 'org.testcontainers:testcontainers-junit-jupiter'
+            }
+            targets {
+                all {
+                    testTask.configure {
+                        testLogging {
+                            events 'failed'
+                            exceptionFormat = 'full'
+                            showExceptions = true
+                            showCauses = true
+                            showStackTraces = true
+                        }
+                    }
+                }
             }
         }
     }

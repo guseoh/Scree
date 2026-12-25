@@ -15,6 +15,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Manages the dynamic lifecycle of short-window capture sessions without restarting the target JVM.
@@ -26,11 +27,10 @@ public final class CaptureController implements AutoCloseable {
 
     private final Path capturesDir;
     private final String appName;
-    private final String poolName;
-    private final Integer maxPoolSize;
+    private final Supplier<PoolInfo> poolInfoSupplier;
     private final PoolMetricsSupplier poolMetrics;
     private final Duration drainTimeout;
-    private final MySqlLockPoller.MonitorConnectionFactory monitorConnectionFactory;
+    private final Supplier<MySqlLockPoller.MonitorConnectionFactory> monitorFactorySupplier;
     private final ScheduledExecutorService scheduler;
     private final Object lifecycleLock = new Object();
     private final AtomicReference<CaptureSession> active = new AtomicReference<>();
@@ -55,13 +55,24 @@ public final class CaptureController implements AutoCloseable {
     public CaptureController(Path capturesDir, String appName, String poolName,
                              Integer maxPoolSize, PoolMetricsSupplier poolMetrics, Duration drainTimeout,
                              MySqlLockPoller.MonitorConnectionFactory monitorConnectionFactory) {
+        this(capturesDir, appName,
+                () -> new PoolInfo(poolName, maxPoolSize),
+                poolMetrics,
+                drainTimeout,
+                () -> monitorConnectionFactory);
+    }
+
+    public CaptureController(Path capturesDir, String appName,
+                             Supplier<PoolInfo> poolInfoSupplier,
+                             PoolMetricsSupplier poolMetrics,
+                             Duration drainTimeout,
+                             Supplier<MySqlLockPoller.MonitorConnectionFactory> monitorFactorySupplier) {
         this.capturesDir = Objects.requireNonNull(capturesDir, "capturesDir").toAbsolutePath();
         this.appName = appName;
-        this.poolName = poolName;
-        this.maxPoolSize = maxPoolSize;
+        this.poolInfoSupplier = poolInfoSupplier == null ? () -> PoolInfo.UNKNOWN : poolInfoSupplier;
         this.poolMetrics = poolMetrics == null ? PoolMetricsSupplier.NONE : poolMetrics;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
-        this.monitorConnectionFactory = monitorConnectionFactory;
+        this.monitorFactorySupplier = monitorFactorySupplier == null ? () -> null : monitorFactorySupplier;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable ->
                 Thread.ofPlatform().daemon().name("scree-capture-timer").unstarted(runnable));
     }
@@ -79,7 +90,9 @@ public final class CaptureController implements AutoCloseable {
         int capacity = request.bufferCapacity() == null ? CaptureConfig.DEFAULT_CAPACITY : request.bufferCapacity();
         SqlFingerprintMode mode = request.sqlFingerprintMode() == null
                 ? SqlFingerprintMode.NORMALIZED : request.sqlFingerprintMode();
-        Integer pollInterval = (monitorConnectionFactory != null
+        PoolInfo poolInfo = resolvePoolInfo();
+        MySqlLockPoller.MonitorConnectionFactory monitorFactory = resolveMonitorFactory();
+        Integer pollInterval = (monitorFactory != null
                 && request.lockPolling() != null && request.lockPolling().enabled())
                 ? MySqlLockPoller.clampInterval(
                         request.lockPolling().intervalMs() == null
@@ -95,8 +108,8 @@ public final class CaptureController implements AutoCloseable {
                 CaptureConfig.DEFAULT_FLUSH_INTERVAL,
                 CaptureConfig.DEFAULT_FLUSH_BATCH_SIZE,
                 mode,
-                poolName,
-                maxPoolSize,
+                poolInfo.poolName(),
+                poolInfo.maxPoolSize(),
                 pollInterval
         );
 
@@ -121,8 +134,8 @@ public final class CaptureController implements AutoCloseable {
             try {
                 active.set(session);
                 activeDurationLimitSec = request.durationSeconds();
-                if (pollInterval != null && monitorConnectionFactory != null) {
-                    poller = new MySqlLockPoller(session, monitorConnectionFactory, pollInterval);
+                if (pollInterval != null && monitorFactory != null) {
+                    poller = new MySqlLockPoller(session, monitorFactory, pollInterval);
                     activePoller = poller;
                     poller.start();
                 }
@@ -207,6 +220,7 @@ public final class CaptureController implements AutoCloseable {
             session = active.get();
             limitSec = activeDurationLimitSec;
         }
+        PoolInfo poolInfo = resolvePoolInfo();
         PoolMetrics metrics = poolMetrics.read();
         ActiveCaptureInfo info = null;
         if (session != null) {
@@ -225,12 +239,21 @@ public final class CaptureController implements AutoCloseable {
         return new StatusSnapshot(
                 currentState.name(),
                 appName,
-                poolName,
-                maxPoolSize,
+                poolInfo.poolName(),
+                poolInfo.maxPoolSize(),
                 metrics.activeConnections(),
                 metrics.pendingThreads(),
                 info
         );
+    }
+
+    private PoolInfo resolvePoolInfo() {
+        PoolInfo info = poolInfoSupplier.get();
+        return info == null ? PoolInfo.UNKNOWN : info;
+    }
+
+    private MySqlLockPoller.MonitorConnectionFactory resolveMonitorFactory() {
+        return monitorFactorySupplier.get();
     }
 
     public StopResult lastCompleted() {
@@ -314,6 +337,10 @@ public final class CaptureController implements AutoCloseable {
             Integer pendingThreads,
             ActiveCaptureInfo currentCapture
     ) {}
+
+    public record PoolInfo(String poolName, Integer maxPoolSize) {
+        public static final PoolInfo UNKNOWN = new PoolInfo(null, null);
+    }
 
     public record PoolMetrics(Integer activeConnections, Integer pendingThreads) {
         public static final PoolMetrics UNKNOWN = new PoolMetrics(null, null);

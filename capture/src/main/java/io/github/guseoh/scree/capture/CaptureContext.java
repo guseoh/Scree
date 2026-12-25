@@ -29,7 +29,7 @@ final class CaptureContext {
 
     Long transactionId() {
         Transaction trace = trace();
-        return trace == null || trace.ambiguous ? null : trace.id;
+        return trace == null || trace.ambiguous || trace.suspended ? null : trace.id;
     }
 
     void beginTransaction(TransactionExecution execution, long id) {
@@ -39,11 +39,32 @@ final class CaptureContext {
             current.set(state);
         }
         Transaction previous = state.transactions.peek();
-        if (previous != null) {
-            // The listener does not expose resource suspension/resumption boundaries.
+        if (previous != null && !previous.suspended) {
+            // The listener did not observe a suspension boundary before the nested begin.
             previous.ambiguous = true;
         }
         state.transactions.push(new Transaction(execution, id));
+    }
+
+    void suspendTransaction(TransactionExecution execution) {
+        setSuspended(execution, true);
+    }
+
+    void resumeTransaction(TransactionExecution execution) {
+        setSuspended(execution, false);
+    }
+
+    private void setSuspended(TransactionExecution execution, boolean suspended) {
+        State state = current.get();
+        if (state == null) {
+            return;
+        }
+        for (Transaction trace : state.transactions) {
+            if (trace.execution == execution) {
+                trace.suspended = suspended;
+                return;
+            }
+        }
     }
 
     Transaction trace() {
@@ -75,6 +96,7 @@ final class CaptureContext {
         final TransactionExecution execution;
         final long id;
         boolean ambiguous;
+        boolean suspended;
 
         Transaction(TransactionExecution execution, long id) {
             this.execution = execution;
