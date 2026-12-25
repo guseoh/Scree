@@ -31,7 +31,10 @@
 ### 관찰 사항 (Java 25 · `sqlite-jdbc`)
 - Spring Boot 4.1.0 BOM 환경에서 실제 해석된 `org.xerial:sqlite-jdbc` 버전은 `3.53.2.0`이었다.
 - Java 25에서 `SQLiteJDBCLoader`가 네이티브 라이브러리를 로드할 때 `--enable-native-access=ALL-UNNAMED` 경고가 출력됐다. Phase 4 CLI 패키징(`scree serve`) 시 JVM 실행 옵션에 `--enable-native-access=ALL-UNNAMED`를 포함하는 것을 권장한다.
-- PR GitHub Actions Linux(실제 MySQL 8.4.9 통합 포함) · Windows CI 결과는 체크 통과 후 이 문서에 추가한다.
+- **GitHub Actions CI (HEAD `befa73f`)**:
+  - [CI Run 51690699182](https://github.com/guseoh/Scree/actions/runs/51690699182) — **모두 통과**
+  - [Linux (`ubuntu-latest`)](https://github.com/guseoh/Scree/actions/runs/51690699182/job/159788121335): 전체 빌드, 단위/E2E 26건, 실제 MySQL 8.4.9 통합 테스트 통과 (1m 23s)
+  - [Windows (`windows-latest`)](https://github.com/guseoh/Scree/actions/runs/51690699182/job/159788121626): 전체 빌드 및 단위/E2E 26건 통과 (1m 17s)
 
 ## 한계 및 후속 과제
 - 실제 MySQL Performance Schema(`data_locks`, `data_lock_waits`, `threads`) 폴링 수집기는 **Phase 3**에서 구현한다. (분석기/저장소의 락 매핑 경로는 Phase 2에서 미리 준비·단위 검증 완료.)
