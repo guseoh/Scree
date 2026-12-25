@@ -48,4 +48,32 @@ public class TestOrderController {
         service.updateWithRequiresNew(id, status);
         return status;
     }
+
+    @GetMapping("/orders/n-plus-one")
+    public String nPlusOne() {
+        return String.valueOf(service.countAllItemsNPlusOne());
+    }
+
+    @GetMapping("/orders/fetch-join-all")
+    public String fetchJoinAll() {
+        return String.valueOf(service.countAllItemsFetchJoin());
+    }
+
+    @GetMapping("/orders/{id}/io-in-tx")
+    public String ioInTx(@PathVariable("id") Long id,
+                         @RequestParam(name = "delayMs", defaultValue = "50") long delayMs)
+            throws InterruptedException {
+        return service.simulateExternalIoInsideTx(id, delayMs);
+    }
+
+    @GetMapping("/orders/{id}/io-out-tx")
+    public String ioOutTx(@PathVariable("id") Long id,
+                          @RequestParam(name = "delayMs", defaultValue = "50") long delayMs)
+            throws InterruptedException {
+        TestOrder order = service.loadOrderOnly(id);
+        if (delayMs > 0) {
+            Thread.sleep(delayMs);
+        }
+        return order.getStatus();
+    }
 }

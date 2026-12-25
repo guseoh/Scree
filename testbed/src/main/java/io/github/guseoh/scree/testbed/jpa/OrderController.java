@@ -55,4 +55,27 @@ public class OrderController {
     public String nPlusOne() {
         return String.valueOf(service.countAllItemsWithNPlusOne());
     }
+
+    @GetMapping("/fetch-join-all")
+    public String fetchJoinAll() {
+        return String.valueOf(service.countAllItemsWithFetchJoin());
+    }
+
+    @GetMapping("/{id}/io-in-tx")
+    public String ioInTx(@PathVariable("id") Long id,
+                         @RequestParam(name = "delayMs", defaultValue = "50") long delayMs)
+            throws InterruptedException {
+        return service.simulateExternalIoInsideTx(id, delayMs);
+    }
+
+    @GetMapping("/{id}/io-out-tx")
+    public String ioOutTx(@PathVariable("id") Long id,
+                          @RequestParam(name = "delayMs", defaultValue = "50") long delayMs)
+            throws InterruptedException {
+        CustomerOrder order = service.findOrder(id);
+        if (delayMs > 0) {
+            Thread.sleep(delayMs);
+        }
+        return order.getStatus();
+    }
 }

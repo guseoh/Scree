@@ -37,4 +37,31 @@ public class TestOrderService {
         order.setStatus(status);
         repo.saveAndFlush(order);
     }
+
+    @Transactional(readOnly = true)
+    public int countAllItemsNPlusOne() {
+        int total = 0;
+        for (TestOrder order : repo.findAll()) {
+            total += order.getItems().size();
+        }
+        return total;
+    }
+
+    @Transactional(readOnly = true)
+    public int countAllItemsFetchJoin() {
+        int total = 0;
+        for (TestOrder order : repo.findAllWithItems()) {
+            total += order.getItems().size();
+        }
+        return total;
+    }
+
+    @Transactional(readOnly = true)
+    public String simulateExternalIoInsideTx(Long id, long delayMs) throws InterruptedException {
+        TestOrder order = repo.findById(id).orElseThrow();
+        if (delayMs > 0) {
+            Thread.sleep(delayMs);
+        }
+        return order.getStatus();
+    }
 }

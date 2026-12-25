@@ -22,6 +22,8 @@ tasks.named('check') {
 }
 
 subprojects {
+    group = 'io.github.guseoh.scree'
+    version = '0.1.0-SNAPSHOT'
     ext.springBootBom = 'org.springframework.boot:spring-boot-dependencies:4.1.0'
     repositories {
         mavenCentral()

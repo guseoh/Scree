@@ -50,6 +50,25 @@ public class OrderService {
         return total;
     }
 
+    @Transactional(readOnly = true)
+    public int countAllItemsWithFetchJoin() {
+        List<CustomerOrder> all = orders.findAllWithItems();
+        int total = 0;
+        for (CustomerOrder order : all) {
+            total += order.getItems().size();
+        }
+        return total;
+    }
+
+    @Transactional(readOnly = true)
+    public String simulateExternalIoInsideTx(Long id, long delayMs) throws InterruptedException {
+        CustomerOrder order = orders.findById(id).orElseThrow();
+        if (delayMs > 0) {
+            Thread.sleep(delayMs);
+        }
+        return order.getStatus();
+    }
+
     @Service
     public static class OrderAuditHelper {
         private final CustomerOrderRepository orders;
