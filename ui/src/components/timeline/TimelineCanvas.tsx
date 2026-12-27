@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
 import type { FailedAcquire, PollGap, TimelineLane, TimelineLease } from '../../types/scree';
 import { formatNanosAsMs, resolveCanvasPalette, type CanvasPalette } from '../common/format';
 import {
@@ -46,6 +47,7 @@ export function TimelineCanvas({
   onSelectLease?: (leaseId: number) => void;
   onRangeChange?: (nextFrom: number, nextTo: number) => void;
 }) {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hitRectsRef = useRef<HitRect[]>([]);
@@ -297,10 +299,11 @@ export function TimelineCanvas({
             Wait: {formatNanosAsMs(hovered.lease.startOffsetNanos - hovered.lease.acquireStartNanos)} · Hold:{' '}
             {formatNanosAsMs(hovered.lease.endOffsetNanos - hovered.lease.startOffsetNanos)}
           </div>
-          {(hovered.lease.hasLockWait || hovered.lease.osivExtended) && (
+          {(hovered.lease.hasLockWait || hovered.lease.osivExtended || hovered.lease.postTxIdleHold) && (
             <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
               {hovered.lease.hasLockWait && <span className="badge badge-error">LOCK</span>}
               {hovered.lease.osivExtended && <span className="badge badge-warn">OSIV</span>}
+              {hovered.lease.postTxIdleHold && <span className="badge badge-muted">{t.badgePostTxIdle}</span>}
             </div>
           )}
         </div>

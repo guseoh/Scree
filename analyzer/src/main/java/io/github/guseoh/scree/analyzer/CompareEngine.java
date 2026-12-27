@@ -47,7 +47,12 @@ public final class CompareEngine {
                 countDelta(baseOverview.lockWaitObservations(), targetOverview.lockWaitObservations()),
                 countDelta(baseOverview.totalLeases(), targetOverview.totalLeases()),
                 countDelta(baseOverview.nPlusOneSuspectedLeases(), targetOverview.nPlusOneSuspectedLeases()),
-                countDelta(baseOverview.osivExtendedLeases(), targetOverview.osivExtendedLeases())
+                countDelta(baseOverview.osivExtendedLeases(), targetOverview.osivExtendedLeases()),
+                countDelta(baseOverview.nPlusOneSuspectedRequests(), targetOverview.nPlusOneSuspectedRequests()),
+                countDelta(baseOverview.postTxIdleHoldLeases(), targetOverview.postTxIdleHoldLeases()),
+                countDelta(baseOverview.repeatedAcquireRequests(), targetOverview.repeatedAcquireRequests()),
+                countDelta(baseOverview.concurrentLeaseRequests(), targetOverview.concurrentLeaseRequests()),
+                countDelta(baseOverview.externalIoInTxCalls(), targetOverview.externalIoInTxCalls())
         );
 
         Map<AttributionCategory, AttributionBreakdown> baseAttr = toAttributionMap(baseOverview.attributionBreakdown());
@@ -78,7 +83,9 @@ public final class CompareEngine {
                     b == null ? 0.0 : b.p95LeaseDurationMs(),
                     t == null ? 0.0 : t.p95LeaseDurationMs(),
                     b == null ? 0.0 : b.avgSqlPerLease(),
-                    t == null ? 0.0 : t.avgSqlPerLease()));
+                    t == null ? 0.0 : t.avgSqlPerLease(),
+                    b == null ? 0.0 : b.avgSqlPerRequest(),
+                    t == null ? 0.0 : t.avgSqlPerRequest()));
         }
 
         Map<String, SqlHotspotRecord> baseSqlMap = toSqlMap(baseSql);

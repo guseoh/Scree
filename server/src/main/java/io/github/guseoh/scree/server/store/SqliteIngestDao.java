@@ -217,7 +217,7 @@ final class SqliteIngestDao {
                       sql_fingerprint_mode = ?, lock_poll_interval_ms = ?, pool_name = ?,
                       max_pool_size = ?, mysql_server_version = ?,
                       events_path = COALESCE(NULLIF(?, ''), events_path),
-                      updated_at = ?
+                      updated_at = ?, observation_failures = ?, sql_analysis_failures = ?
                     WHERE capture_id = ?
                     """;
             try (PreparedStatement ps = conn.prepareStatement(updateRun)) {
@@ -241,7 +241,9 @@ final class SqliteIngestDao {
                 setNullableString(ps, 18, run.mysqlServerVersion());
                 setNullableString(ps, 19, eventsPathStr);
                 ps.setString(20, now);
-                ps.setString(21, captureId);
+                ps.setLong(21, run.observationFailures());
+                ps.setLong(22, run.sqlAnalysisFailures());
+                ps.setString(23, captureId);
                 ps.executeUpdate();
             }
 
@@ -338,8 +340,8 @@ final class SqliteIngestDao {
                   capture_id, lease_id, acquire_attempt_id, mysql_connection_id, mysql_session_status,
                   acquired_request_id, acquired_transaction_id, route_template, lease_status,
                   has_overlapping_events, osiv_extended, has_lock_wait,
-                  start_offset_nanos, end_offset_nanos, duration_nanos, call_site
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  start_offset_nanos, end_offset_nanos, duration_nanos, call_site, post_tx_idle_hold
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, a.leases(), (ps, l) -> {
             ps.setString(1, captureId);
             ps.setLong(2, l.leaseId());
@@ -357,6 +359,7 @@ final class SqliteIngestDao {
             ps.setLong(14, l.endOffsetNanos());
             ps.setLong(15, l.durationNanos());
             setNullableString(ps, 16, l.callSite());
+            ps.setInt(17, l.postTxIdleHold() ? 1 : 0);
         });
 
         insertChunked(conn, """
@@ -513,7 +516,8 @@ final class SqliteIngestDao {
                 UPDATE capture_runs SET
                   duration_nanos = ?, status = 'COMPLETED', completeness = ?,
                   observed_events = ?, written_events = ?, dropped_events = ?,
-                  open_leases = ?, writer_failed = ?, drain_timed_out = ?, updated_at = ?
+                  open_leases = ?, writer_failed = ?, drain_timed_out = ?, updated_at = ?,
+                  observation_failures = ?, sql_analysis_failures = ?
                 WHERE capture_id = ?
                 """)) {
             ps.setLong(1, end.endOffsetNanos());
@@ -525,7 +529,9 @@ final class SqliteIngestDao {
             ps.setInt(7, end.writerFailed() ? 1 : 0);
             ps.setInt(8, end.drainTimedOut() ? 1 : 0);
             ps.setString(9, now);
-            ps.setString(10, captureId);
+            ps.setLong(10, end.observationFailures());
+            ps.setLong(11, end.sqlAnalysisFailures());
+            ps.setString(12, captureId);
             ps.executeUpdate();
         }
     }

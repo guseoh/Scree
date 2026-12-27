@@ -1,5 +1,10 @@
 package io.github.guseoh.scree.capture;
 
+import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
+import io.github.guseoh.scree.core.event.NormalizedSql;
+import io.github.guseoh.scree.core.event.ScreeEvent;
+import io.github.guseoh.scree.core.event.SqlFingerprintMode;
+import io.github.guseoh.scree.core.sql.SqlNormalizer;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.AbstractDataSource;
 import tools.jackson.databind.JsonNode;
@@ -136,6 +141,40 @@ class CaptureFailureTest {
             unblock.countDown();
             capture.close();
         }
+    }
+
+    @Test
+    void longTemplatesAreWrittenInFullOnceAndAgainAfterADrop() throws Exception {
+        String head = "SELECT " + "p.column_name, ".repeat(80) + "p.id FROM products p ORDER BY ";
+        NormalizedSql byPrice = SqlNormalizer.normalize(head + "p.price", SqlFingerprintMode.NORMALIZED).orElseThrow();
+        NormalizedSql byDate = SqlNormalizer.normalize(head + "p.created_at", SqlFingerprintMode.NORMALIZED).orElseThrow();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch unblock = new CountDownLatch(1);
+        try (CaptureSession capture = new CaptureSession(blockingWriter(new StringWriter(), entered, unblock), 1, DRAIN)) {
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertEquals(byPrice.template(), capture.templateFor(byPrice));
+                assertEquals(CaptureSession.REPEATED_TEMPLATE_LENGTH, capture.templateFor(byPrice).length());
+                assertEquals(byDate.template(), capture.templateFor(byDate));
+
+                recordExecute(capture, byDate); // fills the one-slot queue
+                recordExecute(capture, byPrice); // dropped
+                assertEquals(1, capture.summary().dropped());
+                assertEquals(byPrice.template(), capture.templateFor(byPrice));
+                assertEquals(CaptureSession.REPEATED_TEMPLATE_LENGTH, capture.templateFor(byDate).length());
+            } finally {
+                unblock.countDown();
+            }
+        }
+    }
+
+    private static void recordExecute(CaptureSession capture, NormalizedSql sql) {
+        CaptureSession.Observation call = capture.begin();
+        long end = capture.now();
+        capture.record(call, new JdbcExecuteEvent(
+                ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(), "JDBC_EXECUTE",
+                call.start(), end, end - call.start(), call.threadId(), null, null, "test", 1L, "executeQuery",
+                null, null, sql.fingerprint(), sql.template(), "SELECT", "SUCCESS", null), 0);
     }
 
     private static boolean type(JsonNode event, String type) {

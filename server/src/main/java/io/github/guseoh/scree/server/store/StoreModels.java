@@ -50,7 +50,8 @@ public final class StoreModels {
             String leaseStatus,
             boolean osivExtended,
             boolean hasLockWait,
-            List<TimelineSliceView> slices
+            List<TimelineSliceView> slices,
+            boolean postTxIdleHold
     ) {}
 
     public record TimelineLaneView(int slotIndex, long mysqlConnectionId, List<TimelineLeaseView> leases) {}
@@ -107,7 +108,8 @@ public final class StoreModels {
             String callSite,
             List<LeaseTimeSliceRecord> slices,
             List<JdbcOperationRecord> operations,
-            List<LockWaitEdgeRecord> lockWaitEdges
+            List<LockWaitEdgeRecord> lockWaitEdges,
+            boolean postTxIdleHold
     ) {}
 
     public record SqlHotspotView(
@@ -121,6 +123,8 @@ public final class StoreModels {
             int maxPerLeaseRepeat,
             int nPlusOneSuspectedLeases,
             List<String> affectedRoutes,
-            List<Long> sampleLeaseIds
+            List<Long> sampleLeaseIds,
+            int maxPerRequestRepeat,
+            int nPlusOneSuspectedRequests
     ) {}
 }

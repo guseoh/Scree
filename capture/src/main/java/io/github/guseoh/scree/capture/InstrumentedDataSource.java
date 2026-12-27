@@ -42,12 +42,8 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
     }
 
     private Connection acquire(ConnectionSupplier delegate) throws SQLException {
-        CaptureSession capture = sessionSupplier.get();
-        if (capture == null) {
-            return delegate.get();
-        }
-        long attemptId = capture.id();
-        CaptureSession.Observation call = capture.begin();
+        CaptureSession capture = CaptureSession.currentOrNull(sessionSupplier);
+        CaptureSession.Observation call = capture == null ? null : capture.begin();
         if (call == null) {
             return delegate.get();
         }
@@ -55,31 +51,41 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
         try {
             raw = delegate.get();
         } catch (SQLException | RuntimeException | Error original) {
-            boolean recorded = false;
-            try {
-                long end = capture.now();
-                capture.record(call, new LeaseAcquireEvent(
-                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
-                        "LEASE_ACQUIRE", call.start(), end, end - call.start(),
-                        call.threadId(), call.requestId(), call.transactionId(),
-                        poolName, attemptId, null, "FAILURE", null, null,
-                        CaptureSession.safeError(original)
-                ), 0);
-                recorded = true;
-            } finally {
-                if (!recorded) {
-                    capture.cancel(call);
-                }
-            }
+            recordFailedAcquire(capture, call, original);
             throw original;
         }
-        boolean recorded = false;
+        return wrapAndRecord(capture, call, raw);
+    }
+
+    private void recordFailedAcquire(CaptureSession capture, CaptureSession.Observation call, Throwable original) {
+        LeaseAcquireEvent event;
         try {
             long end = capture.now();
+            event = new LeaseAcquireEvent(
+                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                    "LEASE_ACQUIRE", call.start(), end, end - call.start(),
+                    call.threadId(), call.requestId(), call.transactionId(),
+                    poolName, capture.id(), null, "FAILURE", null, null,
+                    CaptureSession.safeError(original)
+            );
+        } catch (Throwable measurementFailure) {
+            capture.abandon(call);
+            return;
+        }
+        capture.record(call, event, 0);
+    }
+
+    /** Never throws: when the lease cannot be measured the application gets the pool's own connection. */
+    private Connection wrapAndRecord(CaptureSession capture, CaptureSession.Observation call, Connection raw) {
+        Connection wrapped;
+        LeaseAcquireEvent event;
+        try {
+            long end = capture.now();
+            long attemptId = capture.id();
             long leaseId = capture.id();
             OptionalLong sessionId = DbSessionIdResolver.read(raw);
-            Connection wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call, end);
-            capture.record(call, new LeaseAcquireEvent(
+            wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call, end);
+            event = new LeaseAcquireEvent(
                     ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
                     "LEASE_ACQUIRE", call.start(), end, end - call.start(),
                     call.threadId(), call.requestId(), call.transactionId(),
@@ -87,20 +93,13 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
                     sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
                     sessionId.isPresent() ? sessionId.getAsLong() : null,
                     null
-            ), 1);
-            recorded = true;
-            return wrapped;
-        } catch (Throwable failure) {
-            if (!recorded) {
-                capture.cancel(call);
-                try {
-                    raw.close();
-                } catch (SQLException | RuntimeException suppressed) {
-                    failure.addSuppressed(suppressed);
-                }
-            }
-            throw failure;
+            );
+        } catch (Throwable measurementFailure) {
+            capture.abandon(call);
+            return raw;
         }
+        capture.record(call, event, 1);
+        return wrapped;
     }
 
     @FunctionalInterface

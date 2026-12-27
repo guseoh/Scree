@@ -24,7 +24,12 @@ public record CompareReport(
             CountDelta lockWaitObservations,
             CountDelta totalLeases,
             CountDelta nPlusOneSuspectedLeases,
-            CountDelta osivExtendedLeases
+            CountDelta osivExtendedLeases,
+            CountDelta nPlusOneSuspectedRequests,
+            CountDelta postTxIdleHoldLeases,
+            CountDelta repeatedAcquireRequests,
+            CountDelta concurrentLeaseRequests,
+            CountDelta externalIoInTxCalls
     ) {}
 
     public record AttributionDiff(
@@ -40,7 +45,9 @@ public record CompareReport(
             double baseP95LeaseMs,
             double targetP95LeaseMs,
             double baseAvgSqlPerLease,
-            double targetAvgSqlPerLease
+            double targetAvgSqlPerLease,
+            double baseAvgSqlPerRequest,
+            double targetAvgSqlPerRequest
     ) {}
 
     public enum SqlDiffStatus {

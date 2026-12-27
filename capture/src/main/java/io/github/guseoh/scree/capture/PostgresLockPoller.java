@@ -171,7 +171,11 @@ public final class PostgresLockPoller implements LockPoller {
     private void runLoop() {
         try {
             while (running.get()) {
-                pollOnce();
+                try {
+                    pollOnce();
+                } catch (RuntimeException | Error failure) {
+                    capture.observationFailed(); // keep polling; one lost sample must not end lock observation
+                }
                 if (!running.get()) {
                     return;
                 }

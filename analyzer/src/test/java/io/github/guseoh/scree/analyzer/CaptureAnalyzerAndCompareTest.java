@@ -33,7 +33,9 @@ class CaptureAnalyzerAndCompareTest {
         assertEquals("COMPLETE", before.overview().completeness());
         assertEquals(1, before.overview().peakActiveLeases());
         assertEquals(1, before.overview().nPlusOneSuspectedLeases());
-        assertEquals(1, before.overview().osivExtendedLeases());
+        assertEquals(1, before.overview().nPlusOneSuspectedRequests());
+        assertEquals(0, before.overview().osivExtendedLeases(), "holding without SQL is not OSIV");
+        assertEquals(1, before.overview().postTxIdleHoldLeases());
         assertEquals(1, before.overview().lockWaitObservations());
         assertEquals(1L, before.lockWaitEdges().getFirst().waiterLeaseId());
         assertEquals("MATCHED", before.lockWaitEdges().getFirst().waiterMappingStatus());
@@ -47,6 +49,8 @@ class CaptureAnalyzerAndCompareTest {
         CompareReport diff = CompareEngine.compare(before, after);
         assertTrue(diff.kpiDiff().p95LeaseDurationMs().delta() < 0);
         assertEquals(-1, diff.kpiDiff().nPlusOneSuspectedLeases().delta());
+        assertEquals(-1, diff.kpiDiff().nPlusOneSuspectedRequests().delta());
+        assertEquals(-1, diff.kpiDiff().postTxIdleHoldLeases().delta());
         assertEquals(-1, diff.kpiDiff().lockWaitObservations().delta());
         assertEquals(CompareReport.SqlDiffStatus.IMPROVED, diff.sqlDiffs().getFirst().status());
 
@@ -54,6 +58,49 @@ class CaptureAnalyzerAndCompareTest {
         assertTrue(perfetto.contains("\"traceEvents\""));
         assertTrue(perfetto.contains("Lease#1 GET /api/orders"));
         assertTrue(perfetto.contains("JDBC_EXECUTE"));
+    }
+
+    @Test
+    void countsRepeatsAcrossTheLeasesOfOneRequest() {
+        List<ScreeEvent> events = new ArrayList<>();
+        long eid = 0;
+        events.add(new CaptureStartEvent(2, "cap-req", ++eid, "CAPTURE_START", 0, 0, 0,
+                "request", List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                "hikari", 4, "NORMALIZED", null, 4096, 5000));
+        String fullSql = "SELECT * FROM prices WHERE product_id = ? ORDER BY valid_from";
+        // Request 1 repeats one query over six leases; request 2 runs six different queries.
+        for (long request = 1; request <= 2; request++) {
+            for (long i = 0; i < 6; i++) {
+                long lease = (request - 1) * 6 + i + 1;
+                long at = lease * 20 * MS;
+                events.add(new LeaseAcquireEvent(2, "cap-req", ++eid, "LEASE_ACQUIRE", at, at + MS, MS,
+                        10, request, null, "hikari", lease, lease, "SUCCESS", "AVAILABLE", 50L, null));
+                events.add(new JdbcExecuteEvent(2, "cap-req", ++eid, "JDBC_EXECUTE", at + 2 * MS, at + 4 * MS, 2 * MS,
+                        10, request, null, "hikari", lease, "executeQuery", request, null,
+                        request == 1 ? "same" : "distinct-" + i,
+                        request == 1 && i > 0 ? fullSql.substring(0, 20) : fullSql, "SELECT", "SUCCESS", null));
+                events.add(new LeaseReleaseEvent(2, "cap-req", ++eid, "LEASE_RELEASE", at + 5 * MS, at + 6 * MS, MS,
+                        10, request, null, "hikari", lease, "close", request, null, "SUCCESS", null));
+            }
+            events.add(new HttpRequestEvent(2, "cap-req", ++eid, "HTTP_REQUEST", 0, 300 * MS, 300 * MS,
+                    10, request, null, "GET", request == 1 ? "/repeat" : "/distinct", 200, "SUCCESS", null));
+        }
+        events.add(new CaptureEndEvent(2, "cap-req", ++eid, "CAPTURE_END", 300 * MS, 301 * MS, MS,
+                "COMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false));
+
+        AnalyzedCapture analyzed = CaptureAnalyzer.analyze(events, 5);
+        assertEquals(0, analyzed.overview().nPlusOneSuspectedLeases());
+        assertEquals(1, analyzed.overview().nPlusOneSuspectedRequests());
+        assertTrue(analyzed.overview().topRoutes().stream().allMatch(
+                r -> r.avgSqlPerRequest() == 6.0 && r.avgSqlPerLease() == 1.0));
+
+        var repeated = analyzed.sqlHotspots().stream()
+                .filter(h -> h.sqlFingerprint().equals("same")).findFirst().orElseThrow();
+        assertEquals(1, repeated.maxPerLeaseRepeat());
+        assertEquals(6, repeated.maxPerRequestRepeat());
+        assertEquals(1, repeated.nPlusOneSuspectedRequests());
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L), repeated.sampleLeaseIds());
+        assertEquals(fullSql, repeated.sqlTemplate(), "shortened repeats must not replace the full text");
     }
 
     @Test

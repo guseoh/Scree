@@ -102,5 +102,12 @@ class ScreeServerMainTest {
                 new PrintStream(errBuf, true, StandardCharsets.UTF_8));
         assertEquals(0, passCode);
         assertTrue(outBuf.toString(StandardCharsets.UTF_8).contains("PASS"));
+
+        var usage = ScreeServerMain.parseArgs(new String[]{"check", afterFile.toString(),
+                "--max-repeated-acquire-requests", "3", "--max-concurrent-lease-requests", "1",
+                "--max-external-io-in-tx", "2"}).check().thresholds();
+        assertEquals(3L, usage.maxRepeatedAcquireRequests());
+        assertEquals(1L, usage.maxConcurrentLeaseRequests());
+        assertEquals(2L, usage.maxExternalIoInTxCalls());
     }
 }

@@ -298,6 +298,11 @@ public final class ScreeServerMain {
         Long maxNPlusOne = null;
         Long maxOsiv = null;
         Long maxLocks = null;
+        Long maxNPlusOneRequests = null;
+        Long maxPostTxIdle = null;
+        Long maxRepeatedAcquire = null;
+        Long maxConcurrentLeases = null;
+        Long maxExternalIoInTx = null;
         boolean requireComplete = false;
         String format = "text";
 
@@ -311,6 +316,15 @@ public final class ScreeServerMain {
                 case "--max-p95-hold-ms" -> maxP95HoldMs = parseNonNegativeDouble(requireValue(args, ++i, arg), arg);
                 case "--max-failed-acquires" -> maxFailed = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
                 case "--max-n-plus-one" -> maxNPlusOne = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
+                case "--max-n-plus-one-requests" ->
+                        maxNPlusOneRequests = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
+                case "--max-post-tx-idle" -> maxPostTxIdle = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
+                case "--max-repeated-acquire-requests" ->
+                        maxRepeatedAcquire = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
+                case "--max-concurrent-lease-requests" ->
+                        maxConcurrentLeases = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
+                case "--max-external-io-in-tx" ->
+                        maxExternalIoInTx = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
                 case "--max-osiv" -> maxOsiv = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
                 case "--max-lock-waits" -> maxLocks = parseNonNegativeLong(requireValue(args, ++i, arg), arg);
                 case "--require-complete" -> requireComplete = true;
@@ -330,7 +344,8 @@ public final class ScreeServerMain {
             throw new IllegalArgumentException("Missing required <events.jsonl> argument for check");
         }
         var thresholds = new CiGateEvaluator.Thresholds(
-                maxP95WaitMs, maxP95HoldMs, maxFailed, maxNPlusOne, maxOsiv, maxLocks, requireComplete);
+                maxP95WaitMs, maxP95HoldMs, maxFailed, maxNPlusOne, maxOsiv, maxLocks, requireComplete,
+                maxNPlusOneRequests, maxPostTxIdle, maxRepeatedAcquire, maxConcurrentLeases, maxExternalIoInTx);
         return new CliCommand(Mode.CHECK, false, false, null, null, null,
                 new CheckOptions(eventsPath, thresholds, format));
     }
@@ -400,7 +415,12 @@ public final class ScreeServerMain {
                     --max-p95-hold-ms <ms>      Fail if P95 lease duration exceeds threshold
                     --max-failed-acquires <n>   Fail if failed acquire attempts exceed n
                     --max-n-plus-one <n>        Fail if N+1 suspected leases exceed n
-                    --max-osiv <n>              Fail if OSIV extended leases exceed n
+                    --max-n-plus-one-requests <n>  Fail if N+1 suspected requests (across leases) exceed n
+                    --max-osiv <n>              Fail if leases running SQL after their transaction exceed n
+                    --max-post-tx-idle <n>      Fail if leases held idle after their transaction exceed n
+                    --max-repeated-acquire-requests <n>  Fail if requests borrowing 5 or more connections exceed n
+                    --max-concurrent-lease-requests <n>  Fail if requests holding 2 or more connections at once exceed n
+                    --max-external-io-in-tx <n>  Fail if external calls inside a transaction exceed n
                     --max-lock-waits <n>        Fail if lock wait observations exceed n
                     --require-complete          Fail if capture completeness is not COMPLETE
 

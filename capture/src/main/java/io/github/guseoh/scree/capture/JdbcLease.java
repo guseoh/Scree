@@ -66,7 +66,13 @@ final class JdbcLease {
         if (rawSql == null || !capture.isAccepting()) {
             return null;
         }
-        return SqlNormalizer.normalize(rawSql, capture.sqlFingerprintMode()).orElse(null);
+        try {
+            return SqlNormalizer.normalize(rawSql, capture.sqlFingerprintMode()).orElse(null);
+        } catch (Throwable failure) {
+            // Observation must never fail the application's SQL: the execution is still recorded, without SQL identity.
+            capture.sqlAnalysisFailed();
+            return null;
+        }
     }
 
     Statement wrapStatement(Statement statement, Connection appConnection) {
@@ -76,8 +82,8 @@ final class JdbcLease {
         try {
             return new LeasedStatement(statement, this, appConnection);
         } catch (Throwable failure) {
-            closeQuietly(statement, failure);
-            throw failure;
+            capture.observationFailed();
+            return statement;
         }
     }
 
@@ -88,8 +94,8 @@ final class JdbcLease {
         try {
             return new LeasedPreparedStatement(statement, this, appConnection, normalizeSql(rawSql));
         } catch (Throwable failure) {
-            closeQuietly(statement, failure);
-            throw failure;
+            capture.observationFailed();
+            return statement;
         }
     }
 
@@ -100,8 +106,8 @@ final class JdbcLease {
         try {
             return new LeasedCallableStatement(statement, this, appConnection, normalizeSql(rawSql));
         } catch (Throwable failure) {
-            closeQuietly(statement, failure);
-            throw failure;
+            capture.observationFailed();
+            return statement;
         }
     }
 
@@ -116,20 +122,10 @@ final class JdbcLease {
         try {
             result = action.run();
         } catch (Throwable original) {
-            long end = capture.now();
-            if (release && returned.get()) {
-                capture.cancel(call);
-            } else {
-                recordSafely(call, end, type, methodName, paramCount, sql, original, 0);
-            }
+            finish(call, type, methodName, paramCount, sql, original, release);
             throw original;
         }
-        long end = capture.now();
-        if (release && !returned.compareAndSet(false, true)) {
-            capture.cancel(call);
-        } else {
-            recordSafely(call, end, type, methodName, paramCount, sql, null, release ? -1 : 0);
-        }
+        finish(call, type, methodName, paramCount, sql, null, release);
         return result;
     }
 
@@ -141,22 +137,28 @@ final class JdbcLease {
         });
     }
 
-    private void recordSafely(CaptureSession.Observation call, long end, String type, String methodName,
-                              int paramCount, NormalizedSql sql, Throwable failure, int leaseDelta) {
-        boolean recorded = false;
+    /** Records the finished call. Never throws, so the application always sees the delegate's own outcome. */
+    private void finish(CaptureSession.Observation call, String type, String methodName, int paramCount,
+                        NormalizedSql sql, Throwable failure, boolean release) {
+        ScreeEvent event;
         try {
+            long end = capture.now();
+            if (release && (failure != null ? returned.get() : !returned.compareAndSet(false, true))) {
+                capture.cancel(call); // repeated close of an already returned lease
+                return;
+            }
             long eventId = capture.nextEventId();
             long start = call.start();
             long duration = end - start;
             String outcome = failure == null ? "SUCCESS" : "FAILURE";
             var error = CaptureSession.safeError(failure);
-            ScreeEvent event = switch (type) {
+            event = switch (type) {
                 case "JDBC_EXECUTE" -> new JdbcExecuteEvent(
                         ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,
                         call.threadId(), call.requestId(), call.transactionId(), poolName, id, methodName,
                         acquiredRequestId, acquiredTransactionId,
                         sql == null ? null : sql.fingerprint(),
-                        sql == null ? null : sql.template(),
+                        capture.templateFor(sql),
                         sql == null ? null : sql.kind().name(),
                         outcome, error
                 );
@@ -187,25 +189,11 @@ final class JdbcLease {
                         acquiredRequestId, acquiredTransactionId, outcome, error
                 );
             };
-            capture.record(call, event, leaseDelta);
-            recorded = true;
-        } catch (RuntimeException suppressed) {
-            if (failure != null) {
-                failure.addSuppressed(suppressed);
-            }
-        } finally {
-            if (!recorded) {
-                capture.cancel(call);
-            }
+        } catch (Throwable measurementFailure) {
+            capture.abandon(call);
+            return;
         }
-    }
-
-    private static void closeQuietly(Statement statement, Throwable failure) {
-        try {
-            statement.close();
-        } catch (SQLException | RuntimeException suppressed) {
-            failure.addSuppressed(suppressed);
-        }
+        capture.record(call, event, release && failure == null ? -1 : 0);
     }
 
     @FunctionalInterface

@@ -72,8 +72,13 @@ public final class CaptureControlFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        String path = stripContextPath(request);
-        if (!enabled || !matchesBasePath(path)) {
+        String path;
+        try {
+            path = enabled ? stripContextPath(request) : null;
+        } catch (RuntimeException failure) {
+            path = null; // not a control request; never fail the application's own request
+        }
+        if (!matchesBasePath(path)) {
             chain.doFilter(request, response);
             return;
         }

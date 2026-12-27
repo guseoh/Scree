@@ -5,6 +5,7 @@ import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.CompareReport;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -161,6 +162,145 @@ class SqliteCaptureStoreTest {
 
             assertEquals(readerThreads * 40, readsCompleted.get());
             assertEquals(writerBatches * 500L, store.findCheckpoint("live").orElseThrow().byteOffset());
+        }
+    }
+
+    @Test
+    void reportsRequestLevelRepeatsIdleHoldsAndFullSqlFromTheStore() throws Exception {
+        List<ScreeEvent> events = new ArrayList<>();
+        long eid = 0;
+        String fullSql = "SELECT " + "p.column_name, ".repeat(80) + "p.id FROM products p ORDER BY p.price";
+        events.add(new CaptureStartEvent(2, "cap-req", ++eid, "CAPTURE_START", 0, 0, 0,
+                "request", List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                "hikari", 10, "NORMALIZED", 50, 4096, 5000));
+        for (long lease = 1; lease <= 6; lease++) {
+            long at = lease * 100 * MS;
+            events.add(new TxBoundaryEvent(2, "cap-req", ++eid, "TX_BOUNDARY", at, at, 0,
+                    1, 1L, lease, "JDBC", "BEFORE_BEGIN", null, null));
+            events.add(new LeaseAcquireEvent(2, "cap-req", ++eid, "LEASE_ACQUIRE", at, at + MS, MS,
+                    1, 1L, lease, "hikari", lease, lease, "SUCCESS", "AVAILABLE", 42L, null));
+            events.add(new JdbcExecuteEvent(2, "cap-req", ++eid, "JDBC_EXECUTE", at + 2 * MS, at + 4 * MS, 2 * MS,
+                    1, 1L, lease, "hikari", lease, "executeQuery", 1L, lease,
+                    "feedfacecafebeef", lease == 1 ? fullSql : fullSql.substring(0, 512), "SELECT", "SUCCESS", null));
+            events.add(new JdbcCommitEvent(2, "cap-req", ++eid, "JDBC_COMMIT", at + 5 * MS, at + 6 * MS, MS,
+                    1, 1L, lease, "hikari", lease, "commit", 1L, lease, "SUCCESS", null));
+            events.add(new TxBoundaryEvent(2, "cap-req", ++eid, "TX_BOUNDARY", at + 6 * MS, at + 6 * MS, 0,
+                    1, 1L, lease, "JDBC", "AFTER_COMMIT", "SUCCESS", null));
+            long release = at + (lease == 6 ? 40 : 6) * MS;
+            events.add(new LeaseReleaseEvent(2, "cap-req", ++eid, "LEASE_RELEASE", release, release + MS, MS,
+                    1, 1L, null, "hikari", lease, "close", 1L, lease, "SUCCESS", null));
+        }
+        events.add(new HttpRequestEvent(2, "cap-req", ++eid, "HTTP_REQUEST", 0, 700 * MS, 700 * MS,
+                1, 1L, null, "GET", "/api/recommendations", 200, "SUCCESS", null));
+        events.add(new CaptureEndEvent(2, "cap-req", ++eid, "CAPTURE_END", 700 * MS, 701 * MS, MS,
+                "COMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false));
+
+        AnalyzedCapture analyzed = CaptureAnalyzer.analyze(events, 5);
+        try (SqliteCaptureStore store = new SqliteCaptureStore(temp.resolve("request.db"))) {
+            store.initialize();
+            store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("request.jsonl"));
+            store.finalizeCapture("cap-req", analyzed, 1000L, events.size());
+
+            var overview = store.findOverview("cap-req").orElseThrow();
+            assertEquals(analyzed.overview().nPlusOneSuspectedRequests(), overview.nPlusOneSuspectedRequests());
+            assertEquals(1, overview.nPlusOneSuspectedRequests());
+            assertEquals(0, overview.nPlusOneSuspectedLeases());
+            assertEquals(0, overview.osivExtendedLeases());
+            assertEquals(1, overview.postTxIdleHoldLeases());
+            assertEquals(6.0, overview.topRoutes().getFirst().avgSqlPerRequest());
+            assertEquals(1.0, overview.topRoutes().getFirst().avgSqlPerLease());
+
+            var hotspot = store.findSqlHotspots("cap-req", "nPlusOne", 5).getFirst();
+            assertEquals(6, hotspot.maxPerRequestRepeat());
+            assertEquals(1, hotspot.nPlusOneSuspectedRequests());
+            assertEquals(fullSql, hotspot.sqlTemplate());
+
+            var idleLease = store.findLeaseDetail("cap-req", 6L).orElseThrow();
+            assertTrue(idleLease.postTxIdleHold());
+            assertFalse(idleLease.osivExtended());
+            assertTrue(idleLease.operations().stream().anyMatch(op -> fullSql.equals(op.sqlTemplate())),
+                    "a repeated execution shows the full statement");
+        }
+    }
+
+    @Test
+    void storesOneExternalCallForEveryLeaseHeldDuringItAndReportsRiskyPoolUsage() {
+        try (SqliteCaptureStore store = new SqliteCaptureStore(temp.resolve("usage.db"))) {
+            store.initialize();
+            List<ScreeEvent> events = new ArrayList<>();
+            long eid = 0;
+            events.add(new CaptureStartEvent(2, "cap-usage", ++eid, "CAPTURE_START", 0, 0, 0,
+                    "usage", List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0", "hikari", 4, "NORMALIZED", null, 4096, 5000));
+            // The outer transaction keeps lease 1 while a nested one borrows lease 2 and calls a remote service.
+            events.add(new LeaseAcquireEvent(2, "cap-usage", ++eid, "LEASE_ACQUIRE", 0, MS, MS,
+                    1, 1L, 10L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", 50L, null));
+            events.add(new LeaseAcquireEvent(2, "cap-usage", ++eid, "LEASE_ACQUIRE", 2 * MS, 3 * MS, MS,
+                    1, 1L, 11L, "hikari", 2L, 2L, "SUCCESS", "AVAILABLE", 51L, null));
+            events.add(new ExternalIoEvent(2, "cap-usage", ++eid, "EXTERNAL_IO", 4 * MS, 34 * MS, 30 * MS,
+                    1, 1L, 11L, "HTTP", "POST", "pay.example", "/v1/charge", 200, "SUCCESS", null));
+            for (long lease = 2; lease >= 1; lease--) {
+                long at = (40 - lease) * MS;
+                events.add(new LeaseReleaseEvent(2, "cap-usage", ++eid, "LEASE_RELEASE", at, at + MS / 2, MS / 2,
+                        1, 1L, null, "hikari", lease, "close", 1L, 9L + lease, "SUCCESS", null));
+            }
+            events.add(new HttpRequestEvent(2, "cap-usage", ++eid, "HTTP_REQUEST", 0, 45 * MS, 45 * MS,
+                    1, 1L, null, "POST", "/api/pay", 200, "SUCCESS", null));
+            events.add(new CaptureEndEvent(2, "cap-usage", ++eid, "CAPTURE_END", 46 * MS, 47 * MS, MS,
+                    "INCOMPLETE", eid - 1, eid - 1, 0, 0, 0, 0, false, false, 3, 2));
+
+            AnalyzedCapture analyzed = CaptureAnalyzer.analyze(events);
+            store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("usage.jsonl"));
+            store.finalizeCapture("cap-usage", analyzed, 1000L, events.size());
+
+            var overview = store.findOverview("cap-usage").orElseThrow();
+            assertEquals(1, overview.concurrentLeaseRequests());
+            assertEquals(1, overview.externalIoInTxCalls(), "one call held by two leases is still one call");
+            assertEquals(0, overview.repeatedAcquireRequests());
+            assertEquals(analyzed.overview().connectionWarnings(), overview.connectionWarnings());
+            assertEquals("POST /api/pay", overview.connectionWarnings().getFirst().route());
+            assertTrue(overview.warnings().containsAll(List.of("OBSERVATION_FAILED:3", "SQL_ANALYSIS_FAILED:2")));
+            for (long lease = 1; lease <= 2; lease++) {
+                assertTrue(store.findLeaseDetail("cap-usage", lease).orElseThrow().operations().stream()
+                        .anyMatch(op -> "EXTERNAL_IO".equals(op.category())), "lease " + lease + " shows the call");
+            }
+        }
+    }
+
+    @Test
+    void upgradesADatabaseWithTheOldOperationKeyWithoutLosingRows() throws Exception {
+        Path db = temp.resolve("old.db");
+        try (SqliteCaptureStore store = new SqliteCaptureStore(db)) {
+            store.initialize();
+            List<ScreeEvent> events = sampleEvents("cap-old", "old", 3, 50L);
+            store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("old.jsonl"));
+            store.finalizeCapture("cap-old", CaptureAnalyzer.analyze(events), 1000L, events.size());
+        }
+        int rows;
+        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db); var stmt = conn.createStatement()) {
+            String ddl;
+            try (var rs = stmt.executeQuery("SELECT sql FROM sqlite_master WHERE name = 'jdbc_operations'")) {
+                ddl = rs.getString(1);
+            }
+            stmt.execute("ALTER TABLE jdbc_operations RENAME TO current_ops");
+            stmt.execute(ddl.replace("(capture_id, event_id, lease_id)", "(capture_id, event_id)"));
+            stmt.execute("INSERT INTO jdbc_operations SELECT * FROM current_ops");
+            stmt.execute("DROP TABLE current_ops");
+            stmt.execute("ALTER TABLE capture_runs DROP COLUMN observation_failures");
+            try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM jdbc_operations")) {
+                rows = rs.getInt(1);
+            }
+        }
+        assertTrue(rows > 0);
+        try (SqliteCaptureStore store = new SqliteCaptureStore(db)) {
+            store.initialize();
+            assertEquals(rows, store.findLeaseDetail("cap-old", 1L).orElseThrow().operations().size());
+            assertTrue(store.findOverview("cap-old").orElseThrow().warnings().isEmpty());
+        }
+        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db); var stmt = conn.createStatement();
+             var rs = stmt.executeQuery("SELECT (SELECT SUM(pk > 0) FROM pragma_table_info('jdbc_operations')), "
+                     + "(SELECT COUNT(*) FROM pragma_index_list('jdbc_operations') WHERE origin = 'c')")) {
+            assertEquals(3, rs.getInt(1), "key columns");
+            assertEquals(2, rs.getInt(2), "secondary indexes are rebuilt");
         }
     }
 

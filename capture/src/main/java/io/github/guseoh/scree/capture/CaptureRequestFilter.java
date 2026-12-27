@@ -43,19 +43,30 @@ public final class CaptureRequestFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = CaptureControlFilter.stripContextPath(request);
-        return path.equals(excludedPrefix) || path.startsWith(excludedPrefix + "/");
+        try {
+            String path = CaptureControlFilter.stripContextPath(request);
+            return path.equals(excludedPrefix) || path.startsWith(excludedPrefix + "/");
+        } catch (Throwable failure) {
+            return true; // serve the request without observing it
+        }
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        CaptureSession capture = sessionSupplier.get();
+        CaptureSession capture = CaptureSession.currentOrNull(sessionSupplier);
         if (capture == null) {
             chain.doFilter(request, response);
             return;
         }
-        CaptureContext.State previous = capture.context.enterRequest(capture.id());
+        CaptureContext.State previous;
+        try {
+            previous = capture.context.enterRequest(capture.id());
+        } catch (Throwable measurementFailure) {
+            capture.observationFailed();
+            chain.doFilter(request, response);
+            return;
+        }
         CaptureSession.Observation call = capture.begin();
         Throwable failure = null;
         try {
@@ -66,30 +77,35 @@ public final class CaptureRequestFilter extends OncePerRequestFilter {
         } finally {
             capture.context.leaveRequest(previous);
             if (call != null) {
-                boolean recorded = false;
-                try {
-                    long end = capture.now();
-                    String method = request.getMethod();
-                    Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-                    String route = pattern instanceof String matched ? matched : null;
-                    int status = response.getStatus();
-                    capture.record(call, new HttpRequestEvent(
-                            ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
-                            "HTTP_REQUEST", call.start(), end, end - call.start(),
-                            call.threadId(), call.requestId(), call.transactionId(),
-                            METHODS.contains(method) ? method : "OTHER",
-                            route,
-                            status,
-                            failure == null && status < 400 ? "SUCCESS" : "FAILURE",
-                            CaptureSession.safeError(failure)
-                    ), 0);
-                    recorded = true;
-                } finally {
-                    if (!recorded) {
-                        capture.cancel(call);
-                    }
-                }
+                recordRequest(capture, call, request, response, failure);
             }
         }
+    }
+
+    /** Never throws, so the response or the application's own exception always reaches the container. */
+    private static void recordRequest(CaptureSession capture, CaptureSession.Observation call,
+                                      HttpServletRequest request, HttpServletResponse response, Throwable failure) {
+        HttpRequestEvent event;
+        try {
+            long end = capture.now();
+            String method = request.getMethod();
+            Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+            String route = pattern instanceof String matched ? matched : null;
+            int status = response.getStatus();
+            event = new HttpRequestEvent(
+                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                    "HTTP_REQUEST", call.start(), end, end - call.start(),
+                    call.threadId(), call.requestId(), call.transactionId(),
+                    METHODS.contains(method) ? method : "OTHER",
+                    route,
+                    status,
+                    failure == null && status < 400 ? "SUCCESS" : "FAILURE",
+                    CaptureSession.safeError(failure)
+            );
+        } catch (Throwable measurementFailure) {
+            capture.abandon(call);
+            return;
+        }
+        capture.record(call, event, 0);
     }
 }

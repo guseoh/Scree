@@ -5,6 +5,7 @@ import io.github.guseoh.scree.core.event.SqlFingerprintMode;
 import io.github.guseoh.scree.core.event.SqlKind;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,10 +69,30 @@ class SqlNormalizerTest {
         assertEquals(SqlKind.SELECT, SqlNormalizer.normalize("WITH cte AS (SELECT 1) SELECT * FROM cte", SqlFingerprintMode.NORMALIZED).orElseThrow().kind());
         assertEquals(SqlKind.OTHER, SqlNormalizer.normalize("SET @x = 1", SqlFingerprintMode.NORMALIZED).orElseThrow().kind());
 
-        String longSql = "SELECT " + "col_name, ".repeat(80) + "id FROM huge_table WHERE id = 42";
+        String longSql = "SELECT " + "col_name, ".repeat(2_000) + "id FROM huge_table WHERE id = 42";
         NormalizedSql truncated = SqlNormalizer.normalize(longSql, SqlFingerprintMode.NORMALIZED).orElseThrow();
         assertEquals(SqlNormalizer.MAX_TEMPLATE_LENGTH, truncated.template().length());
         assertEquals(16, truncated.fingerprint().length());
+    }
+
+    @Test
+    void normalizesTenThousandInValuesWithoutOverflowingTheStack() {
+        for (String value : new String[]{"?", "'sku-1'", "42"}) {
+            String sql = "SELECT * FROM products WHERE id IN ("
+                    + String.join(", ", Collections.nCopies(10_000, value)) + ") GROUP BY id";
+            NormalizedSql result = SqlNormalizer.normalize(sql, SqlFingerprintMode.NORMALIZED).orElseThrow();
+            assertEquals("SELECT * FROM products WHERE id IN (?) GROUP BY id", result.template());
+        }
+    }
+
+    @Test
+    void keepsTheTailThatDistinguishesLongStatements() {
+        String head = "SELECT " + "p.some_long_column_name, ".repeat(60) + "p.id FROM products p ORDER BY ";
+        NormalizedSql byPrice = SqlNormalizer.normalize(head + "p.price", SqlFingerprintMode.NORMALIZED).orElseThrow();
+        NormalizedSql byDate = SqlNormalizer.normalize(head + "p.created_at", SqlFingerprintMode.NORMALIZED).orElseThrow();
+        assertNotEquals(byPrice.fingerprint(), byDate.fingerprint());
+        assertTrue(byPrice.template().endsWith("ORDER BY p.price"));
+        assertTrue(byDate.template().endsWith("ORDER BY p.created_at"));
     }
 
     @Test

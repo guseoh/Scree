@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useLeaseDetail } from '../../api/queries';
+import { ExpandableSql } from '../common/SqlText';
 import { useI18n } from '../../i18n';
 import { AttributionPill, ErrorBanner } from '../common/CommonBadges';
 import { categoryColor, formatNanosAsMs, formatPercent } from '../common/format';
@@ -104,6 +105,11 @@ export function InspectorDrawer({
             </span>
             {d.hasLockWait && <span className="badge badge-error">LOCK WAIT</span>}
             {d.osivExtended && <span className="badge badge-warn">OSIV</span>}
+            {d.postTxIdleHold && (
+              <span className="badge badge-muted" title={t.postTxIdleHint}>
+                {t.badgePostTxIdle}
+              </span>
+            )}
             {d.hasOverlappingEvents && <span className="badge badge-warn">OVERLAP</span>}
             {!d.slicesExactMatch && <span className="badge badge-error">{t.sumMismatch}</span>}
           </div>
@@ -235,7 +241,7 @@ export function InspectorDrawer({
                     </td>
                     <td>
                       {op.sqlTemplate ? (
-                        <code className="sql-code">{op.sqlTemplate}</code>
+                        <ExpandableSql sql={op.sqlTemplate} />
                       ) : op.sqlFingerprint ? (
                         <code className="sql-code">{op.sqlFingerprint}</code>
                       ) : (

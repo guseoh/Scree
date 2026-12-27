@@ -36,51 +36,51 @@ public final class CaptureHttpClientInterceptor implements ClientHttpRequestInte
     @Override
     public ClientHttpResponse intercept(HttpRequest request, byte[] body, ClientHttpRequestExecution execution)
             throws IOException {
-        CaptureSession capture = sessionSupplier.get();
-        if (capture == null) {
-            return execution.execute(request, body);
-        }
-        CaptureSession.Observation call = capture.begin();
+        CaptureSession capture = CaptureSession.currentOrNull(sessionSupplier);
+        CaptureSession.Observation call = capture == null ? null : capture.begin();
         if (call == null) {
             return execution.execute(request, body);
         }
-
-        String method = request.getMethod() != null ? request.getMethod().name() : "OTHER";
-        URI uri = request.getURI();
-        String host = sanitizeHost(uri);
-        String path = sanitizePath(uri);
-
-        Integer status = null;
-        Throwable failure = null;
+        ClientHttpResponse response;
         try {
-            ClientHttpResponse response = execution.execute(request, body);
-            try {
-                status = response.getStatusCode().value();
-            } catch (IOException | RuntimeException ignored) {
-                // Do not disrupt response reading if status lookup throws.
-            }
-            return response;
+            response = execution.execute(request, body);
         } catch (IOException | RuntimeException | Error original) {
-            failure = original;
+            recordCall(capture, call, request, null, original);
             throw original;
-        } finally {
-            boolean recorded = false;
-            try {
-                long end = capture.now();
-                String outcome = (failure == null && (status == null || status < 400)) ? "SUCCESS" : "FAILURE";
-                capture.record(call, new ExternalIoEvent(
-                        ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
-                        "EXTERNAL_IO", call.start(), end, end - call.start(),
-                        call.threadId(), call.requestId(), call.transactionId(),
-                        "HTTP", method, host, path, status, outcome, CaptureSession.safeError(failure)
-                ), 0);
-                recorded = true;
-            } finally {
-                if (!recorded) {
-                    capture.cancel(call);
+        }
+        recordCall(capture, call, request, response, null);
+        return response;
+    }
+
+    /** Never throws, so the application always receives the remote call's own outcome. */
+    private static void recordCall(CaptureSession capture, CaptureSession.Observation call, HttpRequest request,
+                                   ClientHttpResponse response, Throwable failure) {
+        ExternalIoEvent event;
+        try {
+            Integer status = null;
+            if (response != null) {
+                try {
+                    status = response.getStatusCode().value();
+                } catch (IOException | RuntimeException ignored) {
+                    // Do not disrupt response reading if status lookup throws.
                 }
             }
+            long end = capture.now();
+            String method = request.getMethod() != null ? request.getMethod().name() : "OTHER";
+            URI uri = request.getURI();
+            String outcome = (failure == null && (status == null || status < 400)) ? "SUCCESS" : "FAILURE";
+            event = new ExternalIoEvent(
+                    ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
+                    "EXTERNAL_IO", call.start(), end, end - call.start(),
+                    call.threadId(), call.requestId(), call.transactionId(),
+                    "HTTP", method, sanitizeHost(uri), sanitizePath(uri), status, outcome,
+                    CaptureSession.safeError(failure)
+            );
+        } catch (Throwable measurementFailure) {
+            capture.abandon(call);
+            return;
         }
+        capture.record(call, event, 0);
     }
 
     static String sanitizeHost(URI uri) {

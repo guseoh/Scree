@@ -18,6 +18,7 @@ function makeLease(leaseId: number, connId: number, startMs: number, endMs: numb
     route: 'GET /api/orders',
     hasLockWait: false,
     osivExtended: false,
+    postTxIdleHold: false,
     txEndOffsetNanos: null,
     slices: [
       {

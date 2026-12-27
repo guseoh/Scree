@@ -3,6 +3,7 @@ package io.github.guseoh.scree.server.http;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.AttributionBreakdown;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.ConnectionWarning;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.JdbcOperationRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LeaseTimeSliceRecord;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.LockWaitEdgeRecord;
@@ -61,7 +62,8 @@ public final class ApiResponses {
             PoolInfo pool,
             KpisInfo kpis,
             List<AttributionBreakdown> attributionBreakdown,
-            List<RouteSummary> topRoutes
+            List<RouteSummary> topRoutes,
+            List<ConnectionWarning> connectionWarnings
     ) {
         public record PoolInfo(
                 String poolName,
@@ -80,7 +82,12 @@ public final class ApiResponses {
                 PercentileStats leaseDurationMs,
                 long lockWaitObservations,
                 long nPlusOneSuspectedLeases,
-                long osivExtendedLeases
+                long osivExtendedLeases,
+                long nPlusOneSuspectedRequests,
+                long postTxIdleHoldLeases,
+                long repeatedAcquireRequests,
+                long concurrentLeaseRequests,
+                long externalIoInTxCalls
         ) {}
 
         public static OverviewResponse from(CaptureOverview o) {
@@ -94,9 +101,12 @@ public final class ApiResponses {
                     new KpisInfo(
                             o.totalRequests(), o.totalAcquireAttempts(), o.failedAcquireAttempts(),
                             o.totalLeases(), o.openLeasesAtEnd(), o.acquireWaitMs(), o.leaseDurationMs(),
-                            o.lockWaitObservations(), o.nPlusOneSuspectedLeases(), o.osivExtendedLeases()),
+                            o.lockWaitObservations(), o.nPlusOneSuspectedLeases(), o.osivExtendedLeases(),
+                            o.nPlusOneSuspectedRequests(), o.postTxIdleHoldLeases(),
+                            o.repeatedAcquireRequests(), o.concurrentLeaseRequests(), o.externalIoInTxCalls()),
                     o.attributionBreakdown(),
-                    o.topRoutes());
+                    o.topRoutes(),
+                    o.connectionWarnings());
         }
     }
 
@@ -145,7 +155,8 @@ public final class ApiResponses {
             boolean slicesExactMatch,
             List<LeaseTimeSliceRecord> slices,
             List<JdbcOperationRecord> operations,
-            List<LockWaitEdgeRecord> lockWaitEdges
+            List<LockWaitEdgeRecord> lockWaitEdges,
+            boolean postTxIdleHold
     ) {
         public static LeaseDetailResponse from(LeaseDetailView d) {
             long slicesSum = d.slices().stream().mapToLong(LeaseTimeSliceRecord::durationNanos).sum();
@@ -155,7 +166,7 @@ public final class ApiResponses {
                     d.leaseStatus(), d.hasOverlappingEvents(), d.osivExtended(), d.hasLockWait(),
                     d.acquireWaitNanos(), d.startOffsetNanos(), d.endOffsetNanos(), d.durationNanos(),
                     d.callSite(), slicesSum, slicesSum == d.durationNanos(),
-                    d.slices(), d.operations(), d.lockWaitEdges());
+                    d.slices(), d.operations(), d.lockWaitEdges(), d.postTxIdleHold());
         }
     }
 }

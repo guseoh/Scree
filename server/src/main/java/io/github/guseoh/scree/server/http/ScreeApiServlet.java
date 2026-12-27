@@ -340,7 +340,8 @@ public final class ScreeApiServlet extends HttpServlet {
                         h.sqlKind(),
                         h.sqlTemplate() != null ? h.sqlTemplate() : h.sqlFingerprint(),
                         h.executionCount(), h.totalDurationMs(), h.p95DurationMs(),
-                        h.maxPerLeaseRepeat(), h.nPlusOneSuspectedLeases()))
+                        h.maxPerLeaseRepeat(), h.nPlusOneSuspectedLeases(),
+                        h.sqlFingerprint(), h.maxPerRequestRepeat(), h.nPlusOneSuspectedRequests()))
                 .toList();
         String md = MarkdownReportExporter.exportCapture(overview.get(), sqlRows, locks);
         resp.setStatus(HttpServletResponse.SC_OK);

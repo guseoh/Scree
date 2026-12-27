@@ -4,6 +4,7 @@ import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.CompareReport;
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.ExternalIoEvent;
 import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
@@ -45,6 +46,25 @@ class MarkdownReportAndCiGateTest {
         assertFalse(failed.passed());
         assertTrue(failed.violations().stream().anyMatch(v -> "p95AcquireWaitMs".equals(v.metric())));
         assertTrue(failed.violations().stream().anyMatch(v -> "nPlusOneSuspectedLeases".equals(v.metric())));
+
+        var perRequest = CiGateEvaluator.evaluate(slow.overview(),
+                new CiGateEvaluator.Thresholds(null, null, null, null, null, null, false, 0L, 0L, null, null, null));
+        assertEquals(List.of("nPlusOneSuspectedRequests"),
+                perRequest.violations().stream().map(CiGateEvaluator.Violation::metric).toList());
+
+        List<ScreeEvent> nested = new ArrayList<>(buildSample("cap-nested", "Nested", 1, 5));
+        nested.add(new LeaseAcquireEvent(2, "cap-nested", 100, "LEASE_ACQUIRE", 6 * MS, 6 * MS, 0,
+                10, 1L, 101L, "hikari", 2L, 2L, "SUCCESS", "AVAILABLE", 12L, null));
+        nested.add(new ExternalIoEvent(2, "cap-nested", 101, "EXTERNAL_IO", 6 * MS, 8 * MS, 2 * MS,
+                10, 1L, 101L, "HTTP", "GET", "stock.example", "/items/1", 200, "SUCCESS", null));
+        AnalyzedCapture risky = CaptureAnalyzer.analyze(nested);
+        var usage = CiGateEvaluator.evaluate(risky.overview(), new CiGateEvaluator.Thresholds(
+                null, null, null, null, null, null, false, null, null, 0L, 0L, 0L));
+        assertEquals(List.of("concurrentLeaseRequests", "externalIoInTxCalls"),
+                usage.violations().stream().map(CiGateEvaluator.Violation::metric).toList());
+        String riskyMd = MarkdownReportExporter.exportCapture(risky);
+        assertTrue(riskyMd.contains("| `CONCURRENT_LEASES` | `GET /api/items` | 1 | 2 | — | #2 |"), riskyMd);
+        assertTrue(riskyMd.contains("| `EXTERNAL_IO_IN_TX` | `GET /api/items` | 1 | 1 | `stock.example` x1, 2.00 ms |"), riskyMd);
 
         var passed = CiGateEvaluator.evaluate(fast.overview(), strict);
         assertTrue(passed.passed(), () -> "Expected pass, got violations: " + passed.violations());

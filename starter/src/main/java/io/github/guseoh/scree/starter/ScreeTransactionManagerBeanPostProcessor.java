@@ -1,6 +1,8 @@
 package io.github.guseoh.scree.starter;
 
 import io.github.guseoh.scree.capture.CaptureTransactionListener;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.core.Ordered;
@@ -16,6 +18,7 @@ import java.util.Objects;
  */
 public final class ScreeTransactionManagerBeanPostProcessor implements BeanPostProcessor, Ordered {
     public static final int ORDER = Ordered.LOWEST_PRECEDENCE - 10;
+    private static final Logger log = LoggerFactory.getLogger(ScreeTransactionManagerBeanPostProcessor.class);
     private static final String JPA_TX_MANAGER_CLASS = "org.springframework.orm.jpa.JpaTransactionManager";
     private static final String JDBC_TX_MANAGER_CLASS = "org.springframework.jdbc.support.JdbcTransactionManager";
     private static final String DS_TX_MANAGER_CLASS = "org.springframework.jdbc.datasource.DataSourceTransactionManager";
@@ -36,11 +39,16 @@ public final class ScreeTransactionManagerBeanPostProcessor implements BeanPostP
         if (!(bean instanceof ConfigurableTransactionManager txManager)) {
             return bean;
         }
-        Collection<TransactionExecutionListener> existing = txManager.getTransactionExecutionListeners();
-        boolean alreadyAttached = existing != null && existing.stream()
-                .anyMatch(CaptureTransactionListener.class::isInstance);
-        if (!alreadyAttached) {
-            txManager.addListener(new CaptureTransactionListener(sessionHolder, detectManagerType(txManager.getClass())));
+        try {
+            Collection<TransactionExecutionListener> existing = txManager.getTransactionExecutionListeners();
+            boolean alreadyAttached = existing != null && existing.stream()
+                    .anyMatch(CaptureTransactionListener.class::isInstance);
+            if (!alreadyAttached) {
+                txManager.addListener(new CaptureTransactionListener(sessionHolder, detectManagerType(txManager.getClass())));
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            log.warn("Scree cannot observe transaction manager bean '{}' ({}). The application continues without it.",
+                    beanName, failure.getClass().getName());
         }
         return bean;
     }
