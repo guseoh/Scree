@@ -40,8 +40,8 @@
 Pool saturation metrics only tell you *that* threads are waiting for a connection. They never tell you *why* the held connections aren't coming back:
 
 - Is a checkout transaction holding an **InnoDB / PostgreSQL row lock** while waiting 255 ms on an external payment API?
-- Is a Hibernate query triggering **JPA N+1** inside a single connection lease?
-- Is **OSIV (`open-in-view`)** keeping a physical connection checked out long after `COMMIT`?
+- Is a Hibernate query triggering **JPA N+1**, inside one connection lease or spread over many leases of the same request?
+- Is **OSIV (`open-in-view`)** running lazy queries on a connection long after `COMMIT`?
 - Which exact Java method (`Call Site`) and SQL template caused the **Root Blocker**?
 
 Scree grew out of real load-test bottleneck investigations in PawCycle Commerce ([pool saturation](https://github.com/guseoh/pawcycle-commerce/issues/314), [checkout latency](https://github.com/guseoh/pawcycle-commerce/issues/333), [InnoDB lock observations](https://github.com/guseoh/pawcycle-commerce/pull/104)).
@@ -87,7 +87,7 @@ Dedicated read-only lock polling correlates MySQL `performance_schema.data_lock_
 <img src="assets/screenshots/locks.png" width="100%" alt="Scree Lock Contention Dependency Graph highlighting Lease #1 as ROOT BLOCKER with lock wait edge details">
 
 ### 4. SQL Hotspots & JPA N+1 Explorer
-Aggregates literal-masked SQL fingerprints (`NORMALIZED`, `HASH_ONLY`, or `OFF` mode) by total time, execution count, P95 latency, and per-lease repetition to pinpoint JPA N+1 queries without ever recording raw bind parameters or PII.
+Aggregates literal-masked SQL fingerprints (`NORMALIZED`, `HASH_ONLY`, or `OFF` mode) by total time, execution count, P95 latency, and per-request and per-lease repetition to pinpoint JPA N+1 queries without ever recording raw bind parameters or PII.
 
 <img src="assets/screenshots/sql-hotspots.png" width="100%" alt="Scree SQL Hotspots table with normalized templates, P95 latency bars, and N+1 suspected lease counts">
 
@@ -170,10 +170,13 @@ scree check capture.jsonl \
   --max-p95-hold-ms 100 \
   --max-failed-acquires 0 \
   --max-n-plus-one 0 \
+  --max-n-plus-one-requests 0 \
   --max-osiv 0 \
   --max-lock-waits 0 \
   --require-complete
 ```
+
+Connection usage limits are optional: `--max-repeated-acquire-requests` (requests borrowing 5+ times), `--max-concurrent-lease-requests` (requests holding 2+ connections of one pool at once) and `--max-external-io-in-tx` (remote calls made inside a transaction).
 
 Example `scree check` output on a regressed capture:
 
@@ -184,6 +187,7 @@ FAIL — 체크아웃 병목 · 튜닝 전 (demo-checkout-before, COMPLETE)
   [x] Failed acquire attempts 1 exceeds threshold 0
   [x] N+1 suspected leases 2 exceeds threshold 0
   [x] OSIV extended leases 1 exceeds threshold 0
+  [x] N+1 suspected requests 2 exceeds threshold 0
   [x] Lock wait observations 6 exceeds threshold 0
 ```
 

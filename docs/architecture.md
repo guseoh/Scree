@@ -43,7 +43,7 @@ Application (Controller / Service / Repository)
 ```
 
 - **획득과 대여 경계**: 획득 API 호출 시작과 완료를 구분하고 성공할 때만 Lease를 발급한다. JDBC 실행·커밋·롤백·`close()` 시작과 완료를 따로 잰다. 완전한 Lease의 점유 경계는 계측 DataSource 획득 성공 시점부터 첫 성공 위임 `close()` 완료까지다. HikariCP 내부 `ConcurrentBag`의 borrow/requite 시점과는 미세한 차이가 있을 수 있으며 이를 숨기지 않는다.
-- **JPA / OSIV 관측**: `JpaTransactionManager`도 `TransactionExecutionListener`를 지원하므로 트랜잭션 경계를 관측할 수 있다. OSIV 활성화 상태에서 트랜잭션 종료 이후에도 `EntityManager`가 커넥션을 유지하거나 지연 로딩을 수행하는 구간은 `transactionId`가 비어 있는 상태의 동일 `leaseId` 활동 또는 `NON_JDBC_RESIDUAL` 구간으로 자연스럽게 드러난다.
+- **JPA / OSIV 관측**: `JpaTransactionManager`도 `TransactionExecutionListener`를 지원하므로 트랜잭션 경계를 관측할 수 있다. OSIV 활성화 상태에서 트랜잭션 종료 이후에도 `EntityManager`가 커넥션을 유지하거나 지연 로딩을 수행하는 구간은 `transactionId`가 비어 있는 상태의 동일 `leaseId` 활동으로 드러난다. SQL 없이 쥐고만 있던 Lease는 OSIV와 구분해 `커밋 후 유휴`로 센다.
 - **소유권과 컨텍스트**: `leaseId`는 연결 래퍼가 소유하며 획득 시점의 `acquiredRequestId`/`acquiredTransactionId`를 보존한다. 요청·트랜잭션 컨텍스트에만 제한적으로 `ThreadLocal`을 사용하고 예외 경로에서도 이전 값을 복구하거나 제거한다. 물리 세션 ID(`mysqlConnectionId`)는 여러 Lease에 걸쳐 재사용된다.
 
 ## 시간, 배타적 분해와 분석 원칙

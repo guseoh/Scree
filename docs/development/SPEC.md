@@ -36,7 +36,7 @@ Spring 앱에 Starter 부착 → 로컬 웹 UI(scree serve) 실행 → 부하 �
   - **Overview 대시보드**: 풀 포화도, P50/P95/P99 획득 대기·점유 시간, 100% 배타적 원인 분해(`EXTERNAL_IO_OBSERVED` 포함), 데이터 완전성 상태, Markdown(`.md`) 리포트 내보내기.
   - **전용 커넥션 풀 타임라인**: Canvas 2D 물리 세션별 Lease 시각화, 42px 미니맵 스크러버, `#lease/라우트` 강조 검색, 멀티 풀 필터, 키보드 단축키(`W/S/A/D/0/Esc`), 50ms 이상 슬로우 Lease `CALL SITE` 인스펙터.
   - **락 경합 분석 뷰**: MySQL/PostgreSQL Blocker ↔ Waiter 토폴로지 그래프, **Root Blocker** 강조, **데드락 순환** 탐지, `POLL_GAP` 공백 표시.
-  - **정규화 SQL(Fingerprint) 집계 및 N+1·느린 쿼리 핫스팟**: 리터럴 마스킹 SQL 템플릿/해시 집계와 단일 Lease 내 반복 호출 탐지.
+  - **정규화 SQL(Fingerprint) 집계 및 N+1·느린 쿼리 핫스팟**: 리터럴 마스킹 SQL 템플릿/해시 집계와 요청·Lease 단위 반복 호출 탐지.
   - **Before-After 비교 & 오프라인 CLI CI 게이트**: 두 캡처의 정량 Δ 대조 + Markdown/Perfetto 내보내기, 독립 CLI(`scree analyze` / `compare` / `check`)를 통한 CI 회귀 차단.
 - **Spring Boot Starter 자동 설정**: 단일/멀티 `DataSource` 자동 래핑, 필터·트랜잭션 리스너·외부 HTTP 인터셉터·MySQL/PostgreSQL 락 폴러·로컬 제어 엔드포인트 자동 등록.
 

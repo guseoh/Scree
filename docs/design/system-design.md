@@ -206,6 +206,11 @@ stateDiagram-v2
 2. `IDLE` 상태에서는 `CaptureController.current()`가 `null`을 반환하며, `InstrumentedDataSource`는 래핑 없이 즉시 `delegate.getConnection()`을 반환한다(평상시 오버헤드 ~0).
 3. `CAPTURING` 중에 발급된 `JdbcLease`가 `DRAINING` 종료 시점까지 반납되지 않았다면, `CAPTURE_END`에 `openLeases > 0`으로 기록하고 `completeness = INCOMPLETE`로 표시한다. 반납 시점의 `close()` 위임 자체는 세션 종료 후에도 정상 동작한다.
 
+### 측정 실패 격리
+1. 측정 코드의 오류는 앱에 전달하지 않는다. 앱은 원래 드라이버·트랜잭션·외부 호출의 결과나 예외를 그대로 받고, 래핑에 실패하면 원본 커넥션·Statement를 받는다.
+2. 이벤트를 잃으면 `observationFailures`를 올리고 캡처를 `INCOMPLETE`로 표시한다. SQL 정규화만 실패하면 `sqlAnalysisFailures`를 올리고 실행 시간은 기록한다.
+3. 예외는 하나다. `scree.capture.path`로 정적 캡처를 켰는데 파일을 열 수 없으면 앱 시작이 실패한다. 사용자가 직접 켠 설정의 오류를 숨기지 않기 위해서다.
+
 ---
 
 ## 4. 실시간 스트리밍 & SQLite WAL 적재 설계
@@ -286,7 +291,8 @@ PRAGMA temp_store = MEMORY;         -- 정렬/집계 임시 테이블 메모리 
    - `ScreeAutoConfiguration`은 JDBC URL(`jdbc:mysql:` / `jdbc:postgresql:`)을 자동 감지해 `MySqlLockPoller` 또는 `PostgresLockPoller`를 선택한다.
 4. **OSIV(Open Session In View) 관측 보장**
    - Scree는 대상 앱의 `spring.jpa.open-in-view` 설정을 절대 변경하지 않는다.
-   - OSIV가 켜져 있을 때 `@Transactional` 종료(`AFTER_COMMIT`) 이후에도 커넥션이 `close()`되지 않고 HTTP 응답 직전까지 점유되는 패턴은 `AFTER_COMMIT` ~ `LEASE_RELEASE` 사이의 `NON_JDBC_RESIDUAL` 구간 또는 `transactionId == null` 상태의 지연 로딩 `JDBC_EXECUTE`로 명확히 관측된다.
+   - OSIV가 켜져 있을 때 `@Transactional` 종료(`AFTER_COMMIT`) 이후에도 커넥션이 `close()`되지 않고 HTTP 응답 직전까지 점유되는 패턴은 `transactionId == null` 상태의 지연 로딩 `JDBC_EXECUTE`로 관측한다. 트랜잭션 종료 뒤 SQL이 있을 때만 `osivExtended`로 표시한다.
+   - SQL 없이 5ms 이상 쥐고 있던 Lease는 `postTxIdleHold`로 따로 센다. OSIV를 꺼도 커넥션 상태 복원이나 후처리로 생길 수 있어 OSIV로 단정하지 않는다. 지연 로딩이 없었던 OSIV 요청도 이쪽으로 분류된다.
 
 ---
 
@@ -319,12 +325,13 @@ $$\sum_{k} \text{duration}(S_k) = L_{\text{end}} - L_{\text{start}}$$
 5. 연속 공백/줄바꿈을 단일 공백으로 정규화하고 대소문자 키워드 정리
 6. `sqlFingerprint = sha256(normalizedTemplate).substring(0, 16)` (16자리 hex)
 7. 보안 모드:
-   - `NORMALIZED` (기본): `sqlFingerprint` + `sqlTemplate`(최대 512자 절단) 저장
+   - `NORMALIZED` (기본): `sqlFingerprint` + `sqlTemplate`(최대 16,384자) 저장. 파일 크기를 줄이기 위해 전체 문장은 Fingerprint마다 한 번만 쓰고 반복 실행에는 앞 512자만 쓴다. 전체 문장 이벤트가 드롭되면 다음 실행에 다시 싣는다.
+   - 정규화에 실패해도 앱의 SQL은 그대로 실행하고, 해당 실행은 SQL 식별자 없이 기록한다
    - `HASH_ONLY`: `sqlFingerprint`만 저장 (`sqlTemplate` 생략)
    - `OFF`: SQL 식별자 수집 안 함
 
 #### N+1 의심 탐지 휴리스틱 (`scree-analyzer`)
-- 동일 `requestId` 또는 동일 `leaseId` 내에서 같은 `sqlFingerprint`가 **임계 횟수 이상(기본 `>= 5회`)** 반복 실행된 경우 N+1 의심 후보로 플래그한다.
+- 동일 `requestId`(여러 Lease 합산)와 동일 `leaseId`를 각각 세어, 그 안에서 같은 `sqlFingerprint`가 **임계 횟수 이상(기본 `>= 5회`)** 반복 실행된 경우 N+1 의심 후보로 플래그한다.
 - 후보별로 `repeatCount`, `totalExecNanos`, `shareOfLeaseTime`, `affectedRoutes`, `sampleLeaseIds`를 집계해 우선순위를 정렬한다.
 
 ### 7.3 MySQL / PostgreSQL 락 관측, Root Blocker & 데드락 탐지
@@ -371,4 +378,19 @@ JOIN performance_schema.threads bt    ON w.BLOCKING_THREAD_ID = bt.THREAD_ID
 
 - **`CompareEngine`**: 전역 KPI Δ(P95 획득 대기·점유, 실패, 락, 총 Lease, N+1, OSIV), 배타적 원인 비중 Δ, 라우트별 Δ, SQL Fingerprint Δ(`IMPROVED`, `REGRESSED`, `REMOVED_IN_TARGET`, `NEW_IN_TARGET`, `UNCHANGED`)를 산출한다.
 - **`MarkdownReportExporter`**: 단일 캡처 및 Before-After 비교 결과를 GitHub PR 코멘트용 Markdown 표로 생성한다.
-- **`CiGateEvaluator`**: `scree check` CLI가 `maxP95AcquireWaitMs`, `maxP95LeaseDurationMs`, `maxFailedAcquires`, `maxNPlusOneLeases`, `maxOsivLeases`, `maxLockWaits`, `requireComplete` 임계치를 평가해 위반 시 exit code `1`을 반환한다.
+- **`CiGateEvaluator`**: `scree check` CLI가 `maxP95AcquireWaitMs`, `maxP95LeaseDurationMs`, `maxFailedAcquires`, `maxNPlusOneLeases`, `maxNPlusOneRequests`, `maxOsivLeases`, `maxPostTxIdleHolds`, `maxLockWaits`, `requireComplete` 임계치를 평가해 위반 시 exit code `1`을 반환한다.
+
+### 7.5 커넥션 사용 경고
+
+저장된 요청·Lease·외부 호출로 조회할 때 계산한다. 예전 캡처도 재색인 없이 볼 수 있다.
+
+| 유형 | 판정 | 사례 Lease |
+| --- | --- | --- |
+| `REPEATED_ACQUIRE` | 한 요청이 Lease를 5번 이상 획득 | 가장 많이 획득한 요청의 첫 Lease |
+| `CONCURRENT_LEASES` | 한 요청이 **같은 풀**의 Lease를 2개 이상 동시에 점유. 앞 Lease가 끝난 시각에 다음이 시작하면 겹침이 아니다 | 최대 동시 점유에 도달시킨 Lease |
+| `EXTERNAL_IO_IN_TX` | `transactionId`가 있는 `EXTERNAL_IO`. 여러 Lease에 귀속된 호출도 한 번만 센다 | 가장 오래 걸린 호출이 쥔 Lease |
+
+- 외부 호출은 라우트와 호스트로 묶는다. 경로에는 주문 번호 같은 식별자가 섞일 수 있어 묶는 기준에서 뺀다.
+- 서로 다른 풀을 동시에 쥐는 것은 세지 않는다. 읽기·쓰기 분리처럼 의도한 구성일 수 있고 풀 하나를 스스로 막지 않는다.
+- 요청 식별자는 스레드에 묶여 있어 비동기 작업이 빌린 Lease는 요청에 연결되지 않는다.
+- 경고는 확인할 후보를 알려 주며, 기본 CI 게이트를 실패시키지 않는다. 필요하면 `check`에 임계치를 지정한다.

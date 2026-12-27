@@ -117,7 +117,8 @@ erDiagram
     string routeTemplate "nullable"
     string leaseStatus "CLOSED | OPEN_AT_CAPTURE_END | CLOSE_FAILED"
     boolean hasOverlappingEvents
-    boolean osivExtended "AFTER_COMMIT 이후 활동 또는 잔류 감지"
+    boolean osivExtended "트랜잭션 종료 뒤 SQL 실행"
+    boolean postTxIdleHold "트랜잭션 종료 뒤 SQL 없이 5ms 이상 점유"
     boolean hasLockWait
     long startOffsetNanos
     long endOffsetNanos
@@ -250,6 +251,8 @@ CREATE TABLE IF NOT EXISTS capture_runs (
   open_leases           INTEGER NOT NULL DEFAULT 0,
   writer_failed         INTEGER NOT NULL DEFAULT 0,
   drain_timed_out       INTEGER NOT NULL DEFAULT 0,
+  observation_failures  INTEGER NOT NULL DEFAULT 0, -- 측정 오류로 잃은 이벤트 수
+  sql_analysis_failures INTEGER NOT NULL DEFAULT 0, -- SQL 식별자 없이 기록한 실행 수
   sql_fingerprint_mode  TEXT NOT NULL,
   lock_poll_interval_ms INTEGER,
   pool_name             TEXT,
@@ -344,6 +347,7 @@ CREATE TABLE IF NOT EXISTS connection_leases (
   end_offset_nanos        INTEGER NOT NULL,
   duration_nanos          INTEGER NOT NULL,
   call_site               TEXT, -- 50ms 이상 슬로우 Lease의 StackWalker 호출 위치
+  post_tx_idle_hold       INTEGER NOT NULL DEFAULT 0, -- 기존 DB에는 시작할 때 열을 추가
   PRIMARY KEY (capture_id, lease_id)
 );
 
@@ -381,7 +385,8 @@ CREATE TABLE IF NOT EXISTS jdbc_operations (
   start_offset_nanos INTEGER NOT NULL,
   end_offset_nanos   INTEGER NOT NULL,
   duration_nanos     INTEGER NOT NULL,
-  PRIMARY KEY (capture_id, event_id)
+  -- 외부 호출 1건은 그동안 쥐고 있던 모든 Lease에 귀속된다. 예전 키의 DB는 서버 시작 시 행을 보존하며 변환한다.
+  PRIMARY KEY (capture_id, event_id, lease_id)
 );
 
 -- 10. Lease 배타적 시간 분해 슬라이스
@@ -477,7 +482,7 @@ CREATE TABLE IF NOT EXISTS lock_wait_edges (
 | `HTTP_REQUEST` | `httpMethod`, `route`, `httpStatus`, `outcome`, `error?` | 쿼리 문자열·요청 본문 제외 |
 | `TX_BOUNDARY` | `transactionId`, `managerType`, `phase`(`BEFORE_BEGIN`..`AFTER_ROLLBACK`), `outcome?`, `error?` | 순간 이벤트 |
 | `LEASE_ACQUIRE` | `poolName`, `acquireAttemptId`, `leaseId?`, `outcome`, `mysqlSessionStatus?`, `mysqlConnectionId?`, `error?` | 실패 시 `leaseId` 없음 |
-| `JDBC_EXECUTE` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `sqlFingerprint?`, `sqlTemplate?`, `sqlKind?`, `outcome`, `error?` | **v2 추가**: SQL Fingerprint/Template |
+| `JDBC_EXECUTE` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `sqlFingerprint?`, `sqlTemplate?`, `sqlKind?`, `outcome`, `error?` | **v2 추가**: SQL Fingerprint/Template. 템플릿은 Fingerprint별 첫 실행에만 최대 16,384자를 싣고 이후에는 앞 512자만 싣는다. 분석기는 가장 긴 값을 쓴다 |
 | `JDBC_COMMIT` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | 명시적 commit |
 | `JDBC_ROLLBACK` | `poolName`, `leaseId`, `jdbcMethod`, `rollbackScope`(`TRANSACTION`/`SAVEPOINT`), `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | 명시적 rollback |
 | `JDBC_OTHER` | `poolName`, `leaseId`, `jdbcMethod`, `acquiredRequestId?`, `acquiredTransactionId?`, `outcome`, `error?` | `prepareStatement`, `setAutoCommit` 등 |
@@ -485,7 +490,7 @@ CREATE TABLE IF NOT EXISTS lock_wait_edges (
 | `EXTERNAL_IO` | `ioType`(`HTTP`), `httpMethod`, `targetHost`, `targetPath`, `httpStatus?`, `outcome`, `error?` | `RestTemplate`/`RestClient` 외부 HTTP 호출 관측(쿼리·헤더·바디 제외) |
 | `LOCK_POLL_SAMPLE` | `pollId`, `waitRowCount`, `outcome`, `error?` | **v2 추가**: MySQL/PostgreSQL 폴링 성공·소요·공백 근거 |
 | `LOCK_WAIT_OBSERVED` | `pollId`, `waiterConnId`, `blockerConnId`, `waiterThreadId`, `blockerThreadId`, `waiterTrxId`, `blockerTrxId`, `lockSchema`, `lockTable`, `lockIndex?`, `lockType`, `lockMode`, `lockStatus` | **v2 추가**: MySQL Performance Schema 또는 PostgreSQL `pg_locks` 관측 행 |
-| `CAPTURE_END` | `status`(`COMPLETE`/`INCOMPLETE`), `observed`, `written`, `dropped`, `unwritten`, `openLeases`, `inFlight`, `writerFailed`, `drainTimedOut` | 파일 마지막 레코드 |
+| `CAPTURE_END` | `status`(`COMPLETE`/`INCOMPLETE`), `observed`, `written`, `dropped`, `unwritten`, `openLeases`, `inFlight`, `writerFailed`, `drainTimedOut`, `observationFailures`, `sqlAnalysisFailures`(예전 파일에 없으면 0) | 파일 마지막 레코드 |
 
 ### 안전한 오류 객체 (`error`)
 원시 예외 메시지에는 민감 파라미터가 섞일 수 있으므로 다음 3개 필드만 허용한다.

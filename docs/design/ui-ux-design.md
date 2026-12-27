@@ -38,7 +38,7 @@
 - **상단 글로벌 바 (`GlobalTopBar`)**: 캡처 선택 드롭다운, 대상 앱 연결 상태(`앱 연결됨`/`앱 미연결`), 빠른 캡처 Start/Stop, `Perfetto` 다운로드, `한/EN` 토글, 다크/라이트 테마 토글.
 - **좌측 사이드바 (`SidebarNav`)**: 6개 핵심 뷰 (`캡처`, `개요`, `타임라인`, `락 경합`, `SQL`, `비교`).
 - **우측 3-탭 Inspector Drawer (`InspectorDrawer`, 리사이즈 가능, `Esc`로 닫기)**:
-  - 상단 요약: 상태 배지(`CLOSED`/`LOCK WAIT`/`OSIV`), 획득 대기/점유 시간, 트랜잭션 요약, **50ms 이상 슬로우 Lease `CALL SITE`** 박스, 배타적 시간 분해 미니 바.
+  - 상단 요약: 상태 배지(`CLOSED`/`LOCK WAIT`/`OSIV`/`커밋 후 유휴`), 획득 대기/점유 시간, 트랜잭션 요약, **50ms 이상 슬로우 Lease `CALL SITE`** 박스, 배타적 시간 분해 미니 바.
   - 3개 탭: `SQL · 호출`(JDBC + `EXTERNAL_IO` 시간순 목록), `시간 구간`(배타적 슬라이스), `락 근거`(Blocker/Waiter 링크).
 
 ---
@@ -52,9 +52,11 @@
 - 하단 이력 테이블: 라벨/태그 검색·인라인 수정, Reindex, 삭제, 2건 선택 시 즉시 `/compare` 이동.
 
 ### 3.2 개요 대시보드 (`/captures/:id/overview`)
-- 이상 징후 칩 스트립(`외부 HTTP I/O`, `락 대기`, `N+1 의심`, `OSIV 연장`, `비-JDBC 잔여`) — 클릭 시 해당 진단 화면으로 즉시 이동.
+- 이상 징후 칩 스트립(`외부 HTTP I/O`, `락 대기`, `N+1 의심`, `OSIV 연장`, `커밋 후 유휴 점유`, `동시 점유`, `트랜잭션 안 외부 호출`, `반복 획득`, `비-JDBC 잔여`) — 클릭 시 해당 진단 화면으로 즉시 이동.
 - 4종 KPI 카드(최대 동시 점유/풀 크기, P95 획득 대기, P95 점유 시간, 감지된 병목 요약) + **Markdown (`.md`) 리포트 다운로드** 버튼.
-- 100% 배타적 Lease 시간 분해 스택 바 + 주요 병목 라우트 테이블.
+- **커넥션 사용 경고 표**: 유형, 라우트, 요청 수, 내용(최대 동시 점유와 풀 크기 / 호출 대상·횟수·합계 / 최대 획득 횟수), 사례 Lease 링크. 경고가 없으면 표시하지 않는다.
+- 완전성 주의 배너는 경고 코드를 문장으로 풀어 쓰고, 측정 오류로 잃은 건수와 앱에 영향이 없음을 알린다.
+- 100% 배타적 Lease 시간 분해 스택 바 + 주요 병목 라우트 테이블(`요청당 SQL`과 `Lease당 SQL`을 함께 표시).
 
 ### 3.3 풀 타임라인 (`/captures/:id/timeline`)
 - **42px Canvas 2D 미니맵 스크러버 (`TimelineMinimap`)**: 전체 캡처 개요를 한눈에 표시하며 클릭 점프·드래그 스크럽으로 뷰포트 이동.
@@ -70,11 +72,13 @@
 
 ### 3.5 SQL 핫스팟 및 N+1 탐색기 (`/captures/:id/sql`)
 - `SQL 정규화 모드` 배지, `전체 SQL` / `N+1 의심` 탭, 정렬(누적 시간/실행 수/P95/N+1 의심), N+1 임계치 조절.
+- 긴 SQL은 앞 160자로 접고, 앞부분이 같은 SQL끼리 비교해 서로 다른 부분을 강조한다. 펼치면 전체 SQL을 보여준다. 수집할 때 잘린 SQL은 Fingerprint와 안내를 표시한다.
+- 반복 횟수와 N+1 의심을 요청과 Lease 기준으로 나란히 보여준다.
 - 행 펼침 시 영향 라우트 및 샘플 Lease 링크(클릭 시 Inspector Drawer 오픈).
 
 ### 3.6 전후 비교 (`/compare`)
 - Before/After 선택기 + 맞바꾸기 + **Markdown (`.md`) 비교 리포트 다운로드** 버튼.
-- 6종 KPI 델타 카드, 배타적 시간 분해 Before/After 병렬 바, 라우트별 성능 변화, SQL Fingerprint 상태별(`IMPROVED`, `REGRESSED`, `REMOVED_IN_TARGET`, `NEW_IN_TARGET`, `UNCHANGED`) 필터링 테이블.
+- 11종 KPI 델타 카드, 배타적 시간 분해 Before/After 병렬 바, 라우트별 성능 변화, SQL Fingerprint 상태별(`IMPROVED`, `REGRESSED`, `REMOVED_IN_TARGET`, `NEW_IN_TARGET`, `UNCHANGED`) 필터링 테이블.
 
 ---
 
