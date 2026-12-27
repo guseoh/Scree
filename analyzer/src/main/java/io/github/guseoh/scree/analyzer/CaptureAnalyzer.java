@@ -199,6 +199,12 @@ public final class CaptureAnalyzer {
             if (end.drainTimedOut()) {
                 warnings.add("DRAIN_TIMED_OUT");
             }
+            if (end.observationFailures() > 0) {
+                warnings.add("OBSERVATION_FAILED:" + end.observationFailures());
+            }
+            if (end.sqlAnalysisFailures() > 0) {
+                warnings.add("SQL_ANALYSIS_FAILED:" + end.sqlAnalysisFailures());
+            }
         }
 
         // HTTP Requests
@@ -356,15 +362,17 @@ public final class CaptureAnalyzer {
             }
 
             Long txEnd = OsivDetector.resolveLastTxEndNanos(a.transactionId(), ops, txTerminalNanos);
-            boolean osivExtended = OsivDetector.isOsivExtended(txEnd, attribution.slices(), ops);
+            OsivDetector.PostTxHold postTxHold = OsivDetector.classify(txEnd, attribution.slices(), ops);
             String routeTemplate = formatRoute(a.requestId() == null ? null : requestById.get(a.requestId()));
 
             ConnectionLeaseRecord lease = new ConnectionLeaseRecord(
                     leaseId, a.acquireAttemptId(), a.mysqlConnectionId(),
                     a.mysqlSessionStatus() == null ? "UNAVAILABLE" : a.mysqlSessionStatus(),
                     a.requestId(), a.transactionId(), routeTemplate,
-                    leaseStatus, attribution.hasOverlappingEvents(), osivExtended, false,
-                    leaseStart, leaseEnd, leaseEnd - leaseStart, callSiteByLease.get(leaseId));
+                    leaseStatus, attribution.hasOverlappingEvents(),
+                    postTxHold == OsivDetector.PostTxHold.SQL_AFTER_TX, false,
+                    leaseStart, leaseEnd, leaseEnd - leaseStart, callSiteByLease.get(leaseId),
+                    postTxHold == OsivDetector.PostTxHold.IDLE);
             preliminaryLeases.add(lease);
             if (a.mysqlConnectionId() != null) {
                 leasesBySession.computeIfAbsent(a.mysqlConnectionId(), ignored -> new ArrayList<>()).add(lease);
@@ -385,6 +393,7 @@ public final class CaptureAnalyzer {
         List<ConnectionLeaseRecord> leases = new ArrayList<>(preliminaryLeases.size());
         List<Double> leaseDurationsMs = new ArrayList<>(preliminaryLeases.size());
         long osivCount = 0L;
+        long postTxIdleCount = 0L;
         long openLeasesAtEnd = 0L;
         Map<Long, ConnectionLeaseRecord> leaseById = new HashMap<>();
         for (ConnectionLeaseRecord l : preliminaryLeases) {
@@ -393,12 +402,16 @@ public final class CaptureAnalyzer {
                     l.leaseId(), l.acquireAttemptId(), l.mysqlConnectionId(), l.mysqlSessionStatus(),
                     l.acquiredRequestId(), l.acquiredTransactionId(), l.routeTemplate(),
                     l.leaseStatus(), l.hasOverlappingEvents(), l.osivExtended(), hasLock,
-                    l.startOffsetNanos(), l.endOffsetNanos(), l.durationNanos(), l.callSite());
+                    l.startOffsetNanos(), l.endOffsetNanos(), l.durationNanos(), l.callSite(),
+                    l.postTxIdleHold());
             leases.add(updated);
             leaseById.put(updated.leaseId(), updated);
             leaseDurationsMs.add(updated.durationNanos() / NANOS_PER_MS);
             if (updated.osivExtended()) {
                 osivCount++;
+            }
+            if (updated.postTxIdleHold()) {
+                postTxIdleCount++;
             }
             if (!"CLOSED".equals(updated.leaseStatus())) {
                 openLeasesAtEnd++;
@@ -419,6 +432,23 @@ public final class CaptureAnalyzer {
 
         // SQL Hotspots & N+1 detection
         SqlHotspotComputation sqlResult = computeSqlHotspots(allOps, leaseById, threshold);
+
+        // Risky pool usage per request
+        List<ConnectionUsageAnalyzer.LeaseUse> leaseUses = new ArrayList<>(leases.size());
+        for (ConnectionLeaseRecord l : leases) {
+            AcquireAttemptRecord acquired = acquireByLease.get(l.leaseId());
+            leaseUses.add(new ConnectionUsageAnalyzer.LeaseUse(l.leaseId(), l.acquiredRequestId(), l.routeTemplate(),
+                    acquired == null ? null : acquired.poolName(), l.startOffsetNanos(), l.endOffsetNanos()));
+        }
+        List<ConnectionUsageAnalyzer.ExternalCall> externalCalls = new ArrayList<>();
+        for (JdbcOperationRecord op : allOps) {
+            if ("EXTERNAL_IO".equals(op.category())) {
+                ConnectionLeaseRecord l = leaseById.get(op.leaseId());
+                externalCalls.add(new ConnectionUsageAnalyzer.ExternalCall(op.eventId(), op.leaseId(), op.requestId(),
+                        op.transactionId(), l == null ? null : l.routeTemplate(), op.sqlTemplate(), op.durationNanos()));
+            }
+        }
+        ConnectionUsageAnalyzer.Result usage = ConnectionUsageAnalyzer.analyze(leaseUses, externalCalls);
 
         // Peak active leases via sweep line
         int peakActive = computePeakActive(leases);
@@ -457,7 +487,9 @@ public final class CaptureAnalyzer {
                 start == null ? null : start.lockPollIntervalMs(),
                 start == null ? null : start.poolName(),
                 start == null ? null : start.maxPoolSize(),
-                null
+                null,
+                end != null ? end.observationFailures() : 0L,
+                end != null ? end.sqlAnalysisFailures() : 0L
         );
 
         CaptureOverview overview = new CaptureOverview(
@@ -466,7 +498,10 @@ public final class CaptureAnalyzer {
                 requests.size(), acquireAttempts.size(), failedAcquires, leases.size(), openLeasesAtEnd,
                 percentiles(acquireWaitsMs), percentiles(leaseDurationsMs),
                 lockEdges.size(), sqlResult.nPlusOneSuspectedLeases(), osivCount,
-                List.copyOf(breakdowns), topRoutes
+                List.copyOf(breakdowns), topRoutes,
+                sqlResult.nPlusOneSuspectedRequests(), postTxIdleCount,
+                usage.repeatedAcquireRequests(), usage.concurrentLeaseRequests(), usage.externalIoInTxCalls(),
+                usage.warnings()
         );
 
         allOps.sort(Comparator.comparingLong(JdbcOperationRecord::startOffsetNanos));
@@ -490,6 +525,7 @@ public final class CaptureAnalyzer {
                                                             int threshold) {
         Map<String, SqlAccum> accums = new LinkedHashMap<>();
         Set<Long> nPlusOneLeasesGlobal = new HashSet<>();
+        Set<Long> nPlusOneRequestsGlobal = new HashSet<>();
 
         for (JdbcOperationRecord op : allOps) {
             if (!"JDBC_EXECUTE".equals(op.category()) || op.sqlFingerprint() == null) {
@@ -497,7 +533,9 @@ public final class CaptureAnalyzer {
             }
             SqlAccum acc = accums.computeIfAbsent(op.sqlFingerprint(),
                     fp -> new SqlAccum(fp, op.sqlTemplate(), op.sqlKind() == null ? "OTHER" : op.sqlKind()));
-            if (acc.template == null && op.sqlTemplate() != null) {
+            // Only the first execution carries the full text of a long template, so keep the longest one seen.
+            if (op.sqlTemplate() != null
+                    && (acc.template == null || op.sqlTemplate().length() > acc.template.length())) {
                 acc.template = op.sqlTemplate();
             }
             acc.count++;
@@ -507,6 +545,10 @@ public final class CaptureAnalyzer {
             ConnectionLeaseRecord lease = leaseById.get(op.leaseId());
             if (lease != null && lease.routeTemplate() != null) {
                 acc.routes.add(lease.routeTemplate());
+            }
+            Long requestId = op.requestId() != null || lease == null ? op.requestId() : lease.acquiredRequestId();
+            if (requestId != null) {
+                acc.perRequestLeases.computeIfAbsent(requestId, ignored -> new ArrayList<>()).add(op.leaseId());
             }
         }
 
@@ -528,6 +570,21 @@ public final class CaptureAnalyzer {
                     }
                 }
             }
+            int maxRequestRepeat = 0;
+            int suspectedRequests = 0;
+            Set<Long> requestSamples = new LinkedHashSet<>();
+            for (Map.Entry<Long, List<Long>> entry : acc.perRequestLeases.entrySet()) {
+                int repeat = entry.getValue().size();
+                maxRequestRepeat = Math.max(maxRequestRepeat, repeat);
+                if (repeat >= threshold) {
+                    suspectedRequests++;
+                    nPlusOneRequestsGlobal.add(entry.getKey());
+                    requestSamples.addAll(entry.getValue());
+                }
+            }
+            if (sampleLeases.isEmpty()) {
+                requestSamples.stream().limit(10).forEach(sampleLeases::add);
+            }
             if (sampleLeases.isEmpty()) {
                 for (Long leaseId : acc.perLeaseCounts.keySet()) {
                     sampleLeases.add(leaseId);
@@ -543,10 +600,11 @@ public final class CaptureAnalyzer {
                     acc.fingerprint, acc.template, acc.kind,
                     acc.count, acc.totalNanos, avg, p95,
                     maxRepeat, suspectedCount,
-                    List.copyOf(acc.routes), List.copyOf(sampleLeases)));
+                    List.copyOf(acc.routes), List.copyOf(sampleLeases),
+                    maxRequestRepeat, suspectedRequests));
         }
         hotspots.sort(Comparator.comparingLong(SqlHotspotRecord::totalDurationNanos).reversed());
-        return new SqlHotspotComputation(List.copyOf(hotspots), nPlusOneLeasesGlobal.size());
+        return new SqlHotspotComputation(List.copyOf(hotspots), nPlusOneLeasesGlobal.size(), nPlusOneRequestsGlobal.size());
     }
 
     private static List<RouteSummary> computeRouteSummaries(List<HttpRequestRecord> requests,
@@ -591,12 +649,14 @@ public final class CaptureAnalyzer {
         for (RouteAccum acc : byRoute.values()) {
             double avgLeases = acc.requestCount == 0 ? 0.0 : (double) acc.leaseCount / acc.requestCount;
             double avgSql = acc.leaseCount == 0 ? 0.0 : (double) acc.sqlCount / acc.leaseCount;
+            double avgSqlPerRequest = acc.requestCount == 0 ? 0.0 : (double) acc.sqlCount / acc.requestCount;
             summaries.add(new RouteSummary(
                     acc.method, acc.route, acc.requestCount,
                     round2(avgLeases),
                     percentiles(acc.acquireWaitsMs).p95(),
                     percentiles(acc.leaseDurationsMs).p95(),
-                    round2(avgSql)));
+                    round2(avgSql),
+                    round2(avgSqlPerRequest)));
         }
         summaries.sort(Comparator.comparingDouble(RouteSummary::p95LeaseDurationMs).reversed());
         return List.copyOf(summaries);
@@ -686,7 +746,8 @@ public final class CaptureAnalyzer {
         return host + path + status;
     }
 
-    private record SqlHotspotComputation(List<SqlHotspotRecord> hotspots, long nPlusOneSuspectedLeases) {}
+    private record SqlHotspotComputation(List<SqlHotspotRecord> hotspots, long nPlusOneSuspectedLeases,
+                                         long nPlusOneSuspectedRequests) {}
 
     private static final class SqlAccum {
         final String fingerprint;
@@ -696,6 +757,7 @@ public final class CaptureAnalyzer {
         long totalNanos;
         final List<Long> durationsNanos = new ArrayList<>();
         final Map<Long, Integer> perLeaseCounts = new LinkedHashMap<>();
+        final Map<Long, List<Long>> perRequestLeases = new LinkedHashMap<>();
         final Set<String> routes = new LinkedHashSet<>();
 
         SqlAccum(String fingerprint, String template, String kind) {

@@ -8,9 +8,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Shared OSIV extension detector used by both CaptureAnalyzer and LiveTickAggregator.
- * Avoids false positives on microsecond Spring commit-to-close gaps while catching both
- * post-tx SQL execution and substantial post-tx non-JDBC residual/unknown holds.
+ * Shared post-transaction hold classifier used by both CaptureAnalyzer and LiveTickAggregator.
+ * SQL executed after the transaction ended is direct evidence of an extended session (OSIV).
+ * A connection merely held for a while without SQL is reported separately: it can be OSIV without lazy loading,
+ * but also a CPU or GC pause between commit and close, so it must not be labelled as OSIV.
  */
 public final class OsivDetector {
     public static final long MIN_POST_TX_RESIDUAL_NANOS = 5_000_000L;
@@ -43,18 +44,18 @@ public final class OsivDetector {
         return latest;
     }
 
-    public static boolean isOsivExtended(Long txEndNanos,
-                                         List<LeaseTimeSliceRecord> slices,
-                                         List<JdbcOperationRecord> ops) {
+    public static PostTxHold classify(Long txEndNanos,
+                                      List<LeaseTimeSliceRecord> slices,
+                                      List<JdbcOperationRecord> ops) {
         if (txEndNanos == null) {
-            return false;
+            return PostTxHold.NONE;
         }
         if (ops != null) {
             for (JdbcOperationRecord op : ops) {
                 if ("JDBC_EXECUTE".equals(op.category())
                         && op.transactionId() == null
                         && op.startOffsetNanos() >= txEndNanos) {
-                    return true;
+                    return PostTxHold.SQL_AFTER_TX;
                 }
             }
         }
@@ -69,11 +70,19 @@ public final class OsivDetector {
                     long start = Math.max(slice.startOffsetNanos(), txEndNanos);
                     postTxGapNanos += Math.max(0L, slice.endOffsetNanos() - start);
                     if (postTxGapNanos >= MIN_POST_TX_RESIDUAL_NANOS) {
-                        return true;
+                        return PostTxHold.IDLE;
                     }
                 }
             }
         }
-        return false;
+        return PostTxHold.NONE;
+    }
+
+    public enum PostTxHold {
+        NONE,
+        /** SQL ran on the lease after its transaction ended: OSIV extension. */
+        SQL_AFTER_TX,
+        /** The lease was only held after its transaction ended; no SQL ran. */
+        IDLE
     }
 }

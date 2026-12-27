@@ -5,7 +5,12 @@ import { useSqlHotspots } from '../api/queries';
 import { ErrorBanner } from '../components/common/CommonBadges';
 import { useToast } from '../components/common/ToastContext';
 import { formatMs } from '../components/common/format';
+import { SqlText } from '../components/common/SqlText';
+import { diffLookalikeSql, isPossiblyTruncated } from '../components/common/sqlDiff';
 import { useI18n } from '../i18n';
+import type { SqlHotspot } from '../types/scree';
+
+const isNPlusOne = (h: SqlHotspot) => h.nPlusOneSuspectedRequests > 0 || h.nPlusOneSuspectedLeases > 0;
 
 export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) => void }) {
   const { locale, t } = useI18n();
@@ -21,8 +26,13 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
 
   const rows = useMemo(() => {
     const all = query.data?.hotspots ?? [];
-    return tab === 'nplus1' ? all.filter((h) => h.nPlusOneSuspectedLeases > 0) : all;
+    return tab === 'nplus1' ? all.filter(isNPlusOne) : all;
   }, [query.data, tab]);
+
+  const sqlSegments = useMemo(
+    () => diffLookalikeSql((query.data?.hotspots ?? []).map((h) => h.sqlTemplate)),
+    [query.data],
+  );
 
   const maxTotalMs = useMemo(() => Math.max(...rows.map((r) => r.totalDurationMs), 1), [rows]);
 
@@ -72,9 +82,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
             className={`tab-btn ${tab === 'nplus1' ? 'active' : ''}`}
             onClick={() => setTab('nplus1')}
           >
-            {t.tabNPlusOne(
-              (query.data?.hotspots ?? []).filter((h) => h.nPlusOneSuspectedLeases > 0).length,
-            )}
+            {t.tabNPlusOne((query.data?.hotspots ?? []).filter(isNPlusOne).length)}
           </button>
         </div>
 
@@ -129,7 +137,9 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                   <th>{t.colCount}</th>
                   <th>{t.colTotalTime}</th>
                   <th>P95</th>
+                  <th>{t.colMaxRequest}</th>
                   <th>{t.colMaxLease}</th>
+                  <th>{t.colNPlusOneRequests}</th>
                   <th>{t.colNPlusOneLeases}</th>
                 </tr>
               </thead>
@@ -138,6 +148,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                   const isOpen = expanded === h.sqlFingerprint;
                   const toggle = () => setExpanded(isOpen ? null : h.sqlFingerprint);
                   const displaySql = h.sqlTemplate ?? h.sqlFingerprint;
+                  const segments = sqlSegments.get(displaySql);
                   return (
                     <Fragment key={h.sqlFingerprint}>
                       <tr
@@ -157,7 +168,12 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                           <span className="badge badge-muted">{h.sqlKind}</span>
                         </td>
                         <td>
-                          <code className="sql-code">{displaySql}</code>
+                          <SqlText sql={displaySql} segments={segments} />
+                          {isPossiblyTruncated(h.sqlTemplate) && (
+                            <div className="sql-note mono">
+                              {t.sqlTruncatedShort} · {h.sqlFingerprint}
+                            </div>
+                          )}
                         </td>
                         <td className="mono-num">{h.executionCount.toLocaleString()}</td>
                         <td className="mono-num">
@@ -174,7 +190,15 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                           </div>
                         </td>
                         <td className="mono-num">{formatMs(h.p95DurationMs)}</td>
+                        <td className="mono-num">{h.maxPerRequestRepeat}</td>
                         <td className="mono-num">{h.maxPerLeaseRepeat}</td>
+                        <td className="mono-num">
+                          {h.nPlusOneSuspectedRequests > 0 ? (
+                            <span className="badge badge-warn">{h.nPlusOneSuspectedRequests}</span>
+                          ) : (
+                            '0'
+                          )}
+                        </td>
                         <td className="mono-num">
                           {h.nPlusOneSuspectedLeases > 0 ? (
                             <span className="badge badge-warn">{h.nPlusOneSuspectedLeases}</span>
@@ -185,7 +209,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={8} style={{ background: 'var(--bg-canvas)' }}>
+                          <td colSpan={10} style={{ background: 'var(--bg-canvas)' }}>
                             <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                               <div className="toolbar" style={{ justifyContent: 'space-between' }}>
                                 <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -200,6 +224,9 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
                                 >
                                   <Copy size={11} /> {t.copy}
                                 </button>
+                              </div>
+                              <div>
+                                <SqlText sql={displaySql} segments={segments} full />
                               </div>
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12 }}>
                                 <span>

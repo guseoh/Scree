@@ -5,8 +5,9 @@ import { useOverview } from '../api/queries';
 import { AttributionBar, CompletenessBadge, ErrorBanner } from '../components/common/CommonBadges';
 import { categoryColor, formatMs, formatNanosAsMs, formatPercent } from '../components/common/format';
 import { useI18n } from '../i18n';
+import type { ConnectionWarning, ConnectionWarningType } from '../types/scree';
 
-export function OverviewPage() {
+export function OverviewPage({ onSelectLease }: { onSelectLease: (leaseId: number) => void }) {
   const { locale, t, catLabel } = useI18n();
   const { id } = useParams();
   const navigate = useNavigate();
@@ -27,6 +28,9 @@ export function OverviewPage() {
   const residualRatio = residualEntry?.ratio ?? 0;
   const extIoEntry = o.attributionBreakdown.find((b) => b.category === 'EXTERNAL_IO_OBSERVED');
   const extIoRatio = extIoEntry?.ratio ?? 0;
+
+  // One request can repeat a query across many short leases, so the request count is the primary signal.
+  const nPlusOneSignals = Math.max(o.kpis.nPlusOneSuspectedRequests, o.kpis.nPlusOneSuspectedLeases);
 
   const anomalies: Array<{ tone: 'error' | 'warn'; label: string; path: string }> = [];
   if (extIoRatio >= 0.1) {
@@ -49,13 +53,13 @@ export function OverviewPage() {
       path: `/captures/${cap}/locks`,
     });
   }
-  if (o.kpis.nPlusOneSuspectedLeases > 0) {
+  if (nPlusOneSignals > 0) {
     anomalies.push({
       tone: 'warn',
       label:
         locale === 'ko'
-          ? `N+1 의심 ${o.kpis.nPlusOneSuspectedLeases}건`
-          : `${o.kpis.nPlusOneSuspectedLeases} N+1 leases`,
+          ? `N+1 의심 요청 ${o.kpis.nPlusOneSuspectedRequests}건 · Lease ${o.kpis.nPlusOneSuspectedLeases}개`
+          : `N+1 in ${o.kpis.nPlusOneSuspectedRequests} requests · ${o.kpis.nPlusOneSuspectedLeases} leases`,
       path: `/captures/${cap}/sql`,
     });
   }
@@ -67,6 +71,30 @@ export function OverviewPage() {
           ? `OSIV 연장 ${o.kpis.osivExtendedLeases}건`
           : `${o.kpis.osivExtendedLeases} OSIV leases`,
       path: `/captures/${cap}/timeline?onlyContended=true`,
+    });
+  }
+  if (o.kpis.postTxIdleHoldLeases > 0) {
+    anomalies.push({
+      tone: 'warn',
+      label:
+        locale === 'ko'
+          ? `커밋 후 유휴 점유 ${o.kpis.postTxIdleHoldLeases}건`
+          : `${o.kpis.postTxIdleHoldLeases} idle holds after commit`,
+      path: `/captures/${cap}/timeline?onlyContended=true`,
+    });
+  }
+  const usageCounts: Array<[ConnectionWarningType, number]> = [
+    ['CONCURRENT_LEASES', o.kpis.concurrentLeaseRequests],
+    ['EXTERNAL_IO_IN_TX', o.kpis.externalIoInTxCalls],
+    ['REPEATED_ACQUIRE', o.kpis.repeatedAcquireRequests],
+  ];
+  for (const [type, count] of usageCounts) {
+    if (count === 0) continue;
+    const route = o.connectionWarnings.find((w) => w.type === type)?.route;
+    anomalies.push({
+      tone: 'warn',
+      label: `${t.connWarning[type].label} ${count}${locale === 'ko' ? '건' : ''}`,
+      path: `/captures/${cap}/timeline${route ? `?route=${encodeURIComponent(route)}` : ''}`,
     });
   }
   if (residualRatio >= 0.25) {
@@ -81,7 +109,19 @@ export function OverviewPage() {
   }
 
   const totalSignals =
-    o.kpis.lockWaitObservations + o.kpis.nPlusOneSuspectedLeases + o.kpis.osivExtendedLeases;
+    o.kpis.lockWaitObservations + nPlusOneSignals + o.kpis.osivExtendedLeases;
+  const describeWarning = (raw: string) => {
+    const [code, count = ''] = raw.split(':');
+    return t.captureWarning[code]?.(count) ?? raw;
+  };
+  const describeUsage = (w: ConnectionWarning) => {
+    if (w.type === 'EXTERNAL_IO_IN_TX') {
+      return t.connWarning.EXTERNAL_IO_IN_TX.detail(w.target ?? '—', w.callCount, formatMs(w.totalCallMs));
+    }
+    return w.type === 'CONCURRENT_LEASES'
+      ? t.connWarning.CONCURRENT_LEASES.detail(w.maxPerRequest, o.pool.maxPoolSize)
+      : t.connWarning.REPEATED_ACQUIRE.detail(w.maxPerRequest);
+  };
   const nonZeroBreakdown = o.attributionBreakdown.filter((b) => b.totalNanos > 0);
   const displayBreakdown = nonZeroBreakdown.length > 0 ? nonZeroBreakdown : o.attributionBreakdown;
 
@@ -121,7 +161,7 @@ export function OverviewPage() {
         <div className="banner banner-warn">
           <span>
             <strong>{t.completenessCaution}</strong> {o.completeness}
-            {o.warnings.length > 0 && ` — ${o.warnings.join(', ')}`}
+            {o.warnings.length > 0 && ` — ${o.warnings.map(describeWarning).join(' · ')}`}
           </span>
         </div>
       )}
@@ -201,7 +241,7 @@ export function OverviewPage() {
             className="kpi-value"
             style={{ color: totalSignals > 0 ? 'var(--cat-lock)' : 'var(--status-ok)' }}
           >
-            {o.kpis.lockWaitObservations} · {o.kpis.nPlusOneSuspectedLeases} · {o.kpis.osivExtendedLeases}
+            {o.kpis.lockWaitObservations} · {nPlusOneSignals} · {o.kpis.osivExtendedLeases}
           </span>
           <span className="kpi-sub">
             {totalSignals > 0
@@ -214,6 +254,46 @@ export function OverviewPage() {
           </span>
         </div>
       </div>
+
+      {o.connectionWarnings.length > 0 && (
+        <div className="card">
+          <div className="card-title">{t.connWarningsTitle(o.connectionWarnings.length)}</div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t.colPattern}</th>
+                  <th>{t.colRoute}</th>
+                  <th>{t.colRequests}</th>
+                  <th>{t.colWarningDetail}</th>
+                  <th>{t.colSample}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {o.connectionWarnings.map((w) => (
+                  <tr key={`${w.type}-${w.route}-${w.target}`}>
+                    <td>
+                      <span className="badge badge-warn" title={t.connWarning[w.type].hint}>
+                        {t.connWarning[w.type].label}
+                      </span>
+                    </td>
+                    <td className="mono">{w.route ?? '—'}</td>
+                    <td className="mono-num">{w.requestCount}</td>
+                    <td>{describeUsage(w)}</td>
+                    <td>
+                      {w.sampleLeaseId !== null && (
+                        <button className="link-btn" onClick={() => onSelectLease(w.sampleLeaseId!)}>
+                          Lease #{w.sampleLeaseId}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-title">
@@ -265,6 +345,7 @@ export function OverviewPage() {
                   <th>{t.colAvgLeasesReq}</th>
                   <th>{t.colP95Wait}</th>
                   <th>{t.colP95Hold}</th>
+                  <th>{t.colAvgSqlRequest}</th>
                   <th>{t.colAvgSqlLease}</th>
                 </tr>
               </thead>
@@ -291,6 +372,7 @@ export function OverviewPage() {
                       <td className="mono-num">{r.avgLeasesPerRequest.toFixed(2)}</td>
                       <td className="mono-num">{formatMs(r.p95AcquireWaitMs)}</td>
                       <td className="mono-num">{formatMs(r.p95LeaseDurationMs)}</td>
+                      <td className="mono-num">{r.avgSqlPerRequest.toFixed(1)}</td>
                       <td className="mono-num">{r.avgSqlPerLease.toFixed(1)}</td>
                     </tr>
                   );

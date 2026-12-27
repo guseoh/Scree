@@ -231,7 +231,8 @@ public final class LiveStreamHub implements AutoCloseable {
                     recentLeases.add(new LiveLeaseItem(
                             l.leaseId(), lane.mysqlConnectionId(), l.acquireStartNanos(),
                             l.startOffsetNanos(), l.endOffsetNanos(), l.route(),
-                            l.hasLockWait(), l.osivExtended(), l.txEndOffsetNanos(), l.slices()));
+                            l.hasLockWait(), l.osivExtended(), l.txEndOffsetNanos(), l.slices(),
+                            l.postTxIdleHold()));
                 }
             }
             tv.failedAcquires().forEach(f -> recentFailed.add(new LiveFailedAcquireItem(

@@ -19,9 +19,12 @@ import java.util.regex.Pattern;
  * hex literals, leading-dot decimals, and scientific notation.
  */
 public final class SqlNormalizer {
-    public static final int MAX_TEMPLATE_LENGTH = 512;
+    /** Hard upper bound for a normalized template, protecting memory from generated bulk statements. */
+    public static final int MAX_TEMPLATE_LENGTH = 16_384;
+    // Possessive "*+": a greedy group keeps one backtracking frame per element, so an IN list with
+    // about 10,000 values overflowed the caller's stack and failed the observed application's request.
     private static final Pattern IN_LIST_PATTERN =
-            Pattern.compile("(?i)\\bIN\\s*\\(\\s*\\?(?:\\s*,\\s*\\?)*\\s*\\)");
+            Pattern.compile("(?i)\\bIN\\s*\\(\\s*\\?(?:\\s*,\\s*\\?)*+\\s*\\)");
     private static final HexFormat HEX = HexFormat.of();
     private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
         try {

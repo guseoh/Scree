@@ -35,6 +35,47 @@ class LiveTickAggregatorTest {
     @TempDir Path temp;
 
     @Test
+    void alertsWhenOneRequestRepeatsSqlAcrossShortLeases() throws Exception {
+        try (SqliteCaptureStore store = new SqliteCaptureStore(temp.resolve("request.db"));
+             LiveStreamHub hub = new LiveStreamHub(store)) {
+            store.initialize();
+            List<String> received = new CopyOnWriteArrayList<>();
+            hub.registerConnection("cap-req", received::add, () -> {});
+            try (LiveTickAggregator agg = new LiveTickAggregator("cap-req", hub, Duration.ofSeconds(10))) {
+                List<ScreeEvent> events = new ArrayList<>();
+                long eid = 0;
+                events.add(new CaptureStartEvent(2, "cap-req", ++eid, "CAPTURE_START", 0, 0, 0,
+                        "live-request", List.of(), "2026-12-25T00:00:00Z", "25", "0.1.0",
+                        "HikariPool-1", 10, "NORMALIZED", 50, 4096, 5000));
+                for (long lease = 1; lease <= 6; lease++) {
+                    long at = lease * 20 * MS;
+                    events.add(new LeaseAcquireEvent(2, "cap-req", ++eid, "LEASE_ACQUIRE", at, at + MS, MS,
+                            1L, 7L, null, "HikariPool-1", lease, lease, "SUCCESS", "AVAILABLE", 42L, null));
+                    events.add(new JdbcExecuteEvent(2, "cap-req", ++eid, "JDBC_EXECUTE", at + 2 * MS, at + 3 * MS, MS,
+                            1L, 7L, null, "HikariPool-1", lease, "executeQuery", 7L, null,
+                            "fp-spread", "SELECT 1", "SELECT", "SUCCESS", null));
+                    events.add(new LeaseReleaseEvent(2, "cap-req", ++eid, "LEASE_RELEASE", at + 4 * MS, at + 5 * MS, MS,
+                            1L, 7L, null, "HikariPool-1", lease, "close", 7L, null, "SUCCESS", null));
+                }
+                events.add(new HttpRequestEvent(2, "cap-req", ++eid, "HTTP_REQUEST", 0, 150 * MS, 150 * MS,
+                        1L, 7L, null, "GET", "/api/orders", 200, "SUCCESS", null));
+                agg.onBatch(events);
+                agg.flushNow();
+                long deadline = System.currentTimeMillis() + 3_000L;
+                while (received.stream().filter(s -> s.contains("\"ALERT\"")).count() < 2 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(20);
+                }
+            }
+            List<JsonNode> alerts = received.stream().map(JSON::readTree)
+                    .filter(f -> "ALERT".equals(f.get("type").asString())).toList();
+            assertEquals(List.of("N_PLUS_ONE_DETECTED", "REPEATED_ACQUIRE"),
+                    alerts.stream().map(a -> a.get("code").asString()).toList(), alerts::toString);
+            assertTrue(alerts.getLast().get("message").asString().contains("GET /api/orders borrowed a connection 6 times"));
+            assertTrue(alerts.getFirst().get("message").asString().contains("Request #7"));
+        }
+    }
+
+    @Test
     void aggregatesLiveTicksAlertsAndCompletesWithMonotonicSeq() throws Exception {
         try (SqliteCaptureStore store = new SqliteCaptureStore(temp.resolve("stream.db"));
              LiveStreamHub hub = new LiveStreamHub(store)) {

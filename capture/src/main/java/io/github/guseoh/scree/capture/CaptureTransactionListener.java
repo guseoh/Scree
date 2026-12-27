@@ -16,6 +16,9 @@ import java.util.function.Supplier;
  * Tracks Spring transaction boundaries and binds transaction IDs to the active CaptureSession.
  * Owns its own ThreadLocal stack so transactions started before a capture stops are always popped
  * cleanly without leaking TransactionExecution references across requests.
+ *
+ * <p>Spring propagates listener exceptions to the application (after begin that can leave the transaction open),
+ * so every callback is guarded and a failure only loses the observation.
  */
 public final class CaptureTransactionListener implements TransactionExecutionListener {
     private final Supplier<CaptureSession> sessionSupplier;
@@ -41,7 +44,11 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
 
     @Override
     public void beforeBegin(TransactionExecution transaction) {
-        CaptureSession capture = sessionSupplier.get();
+        guarded(() -> onBeforeBegin(transaction));
+    }
+
+    private void onBeforeBegin(TransactionExecution transaction) {
+        CaptureSession capture = CaptureSession.currentOrNull(sessionSupplier);
         Deque<ActiveTx> stack = txStack.get();
         if (stack == null) {
             stack = new ArrayDeque<>();
@@ -52,8 +59,13 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
         if (capture != null && capture.isAccepting()) {
             event = capture.begin();
             if (event != null) {
-                txId = capture.id();
-                capture.context.beginTransaction(transaction, txId);
+                try {
+                    txId = capture.id();
+                    capture.context.beginTransaction(transaction, txId);
+                } catch (Throwable measurementFailure) {
+                    capture.abandon(event);
+                    event = null;
+                }
             }
         }
         ActiveTx entry = new ActiveTx(transaction, event != null ? capture : null, txId);
@@ -65,6 +77,10 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
 
     @Override
     public void afterBegin(TransactionExecution transaction, Throwable failure) {
+        guarded(() -> onAfterBegin(transaction, failure));
+    }
+
+    private void onAfterBegin(TransactionExecution transaction, Throwable failure) {
         if (failure == null) {
             ActiveTx active = peekMatching(transaction);
             if (active != null && active.session != null) {
@@ -76,7 +92,7 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
         }
     }
 
-    private static void registerSuspensionSynchronization(CaptureSession session, TransactionExecution transaction) {
+    private void registerSuspensionSynchronization(CaptureSession session, TransactionExecution transaction) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             return;
         }
@@ -84,12 +100,12 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void suspend() {
-                    session.context.suspendTransaction(transaction);
+                    guarded(() -> session.context.suspendTransaction(transaction));
                 }
 
                 @Override
                 public void resume() {
-                    session.context.resumeTransaction(transaction);
+                    guarded(() -> session.context.resumeTransaction(transaction));
                 }
             });
         } catch (IllegalStateException ignored) {
@@ -99,28 +115,40 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
 
     @Override
     public void beforeCommit(TransactionExecution transaction) {
-        ActiveTx active = peekMatching(transaction);
-        if (active != null && active.session != null) {
-            emitBoundary(active, "BEFORE_COMMIT", null, false);
-        }
+        guarded(() -> emitBefore(transaction, "BEFORE_COMMIT"));
     }
 
     @Override
     public void afterCommit(TransactionExecution transaction, Throwable failure) {
-        finish(transaction, "AFTER_COMMIT", failure);
+        guarded(() -> finish(transaction, "AFTER_COMMIT", failure));
     }
 
     @Override
     public void beforeRollback(TransactionExecution transaction) {
-        ActiveTx active = peekMatching(transaction);
-        if (active != null && active.session != null) {
-            emitBoundary(active, "BEFORE_ROLLBACK", null, false);
-        }
+        guarded(() -> emitBefore(transaction, "BEFORE_ROLLBACK"));
     }
 
     @Override
     public void afterRollback(TransactionExecution transaction, Throwable failure) {
-        finish(transaction, "AFTER_ROLLBACK", failure);
+        guarded(() -> finish(transaction, "AFTER_ROLLBACK", failure));
+    }
+
+    private void guarded(Runnable observation) {
+        try {
+            observation.run();
+        } catch (Throwable measurementFailure) {
+            CaptureSession capture = CaptureSession.currentOrNull(sessionSupplier);
+            if (capture != null) {
+                capture.observationFailed();
+            }
+        }
+    }
+
+    private void emitBefore(TransactionExecution transaction, String phase) {
+        ActiveTx active = peekMatching(transaction);
+        if (active != null && active.session != null) {
+            emitBoundary(active, phase, null, false);
+        }
     }
 
     private ActiveTx peekMatching(TransactionExecution transaction) {
@@ -183,21 +211,20 @@ public final class CaptureTransactionListener implements TransactionExecutionLis
 
     private void recordBoundary(CaptureSession capture, CaptureSession.Observation event, long txId,
                                 String phase, Throwable failure, boolean after) {
-        boolean recorded = false;
+        TxBoundaryEvent boundary;
         try {
-            capture.record(event, new TxBoundaryEvent(
+            boundary = new TxBoundaryEvent(
                     ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
                     "TX_BOUNDARY", event.start(), event.start(), 0L,
                     event.threadId(), event.requestId(), txId,
                     managerType, phase, after ? (failure == null ? "SUCCESS" : "FAILURE") : null,
                     CaptureSession.safeError(failure)
-            ), 0);
-            recorded = true;
-        } finally {
-            if (!recorded) {
-                capture.cancel(event);
-            }
+            );
+        } catch (Throwable measurementFailure) {
+            capture.abandon(event);
+            return;
         }
+        capture.record(event, boundary, 0);
     }
 
     private record ActiveTx(TransactionExecution execution, CaptureSession session, long txId) {}

@@ -107,6 +107,7 @@ describe('timelineRenderer', () => {
             txEndOffsetNanos: 48 * MS,
             leaseStatus: 'CLOSED',
             osivExtended: false,
+            postTxIdleHold: false,
             hasLockWait: false,
             slices: [{ category: 'JDBC_EXECUTE', startOffsetNanos: 12 * MS, endOffsetNanos: 50 * MS }],
           },
@@ -123,6 +124,7 @@ describe('timelineRenderer', () => {
             txEndOffsetNanos: 120 * MS,
             leaseStatus: 'CLOSED',
             osivExtended: true,
+            postTxIdleHold: false,
             hasLockWait: true,
             slices: [
               { category: 'JDBC_EXECUTE', startOffsetNanos: 90 * MS, endOffsetNanos: 120 * MS },
@@ -142,6 +144,7 @@ describe('timelineRenderer', () => {
             txEndOffsetNanos: null,
             leaseStatus: 'CLOSED',
             osivExtended: false,
+            postTxIdleHold: false,
             hasLockWait: false,
             slices: [],
           },
@@ -210,6 +213,7 @@ describe('timelineRenderer', () => {
       txEndOffsetNanos: null,
       leaseStatus: 'CLOSED',
       osivExtended: false,
+      postTxIdleHold: false,
       hasLockWait: false,
       slices: [],
     };

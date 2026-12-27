@@ -13,6 +13,8 @@
 | **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | VERIFIED | PASSED · 로컬 50건 + 벤치마크·실험 및 원격 CI(MySQL 8.4.9 통합 13건 포함) | [phase-06-experiments-and-benchmark.md](../guides/phase-06-experiments-and-benchmark.md) |
 | **Hardening 4 & UX 개편 (PR #14~#18)** | Apache-2.0 라이선스, 루프백 CSRF/보안 강화, SQLite Perfetto/스트리밍 finalize, 독립 CLI 배포판, 한국어 기본 + True Black 모노크롬 다크/라이트 UI + 1클릭 데모 | VERIFIED | PASSED · Linux(MySQL 8.4.9 통합 포함) · Windows CI 통과 | — |
 | **고도화 Track A~D (PR #19~#24)** | 외부 HTTP I/O·슬로우 Lease Call-Site·Root Blocker/데드락, CLI `analyze`/`compare`/`check` CI 게이트·Markdown·JSONL 임포트, PostgreSQL·멀티 DataSource, 타임라인 미니맵·단축키·100k 스케일 테스트·JMH 1.37 하네스, `stack-diagram` & 스크린샷 기반 README 개편 | VERIFIED | PASSED · UI Vitest 12건 + 100k 이벤트 스케일 + JMH 1.37 실측(`IDLE ~0.00 µs`) + Linux/Windows CI 통과 | — |
+| **실서비스 적용 결함 5건 + 경쟁 조사** | 대량 IN 요청 실패, 요청 단위 SQL·N+1, 커밋 후 유휴 분리, 긴 SQL 구분, SQL 시간 막대. [경쟁·후기 조사와 개선안](../research/2026-12-competitor-and-user-review.md) | IMPLEMENTED | PASSED(로컬) · 원격 CI `NOT_RUN` · 브랜치 `feat/connection-usage-warnings` | — |
+| **측정 실패 격리 + 커넥션 사용 경고 3종** | 측정 오류가 앱에 전달되지 않게 격리하고 횟수 표시, 반복 획득·동시 점유·트랜잭션 안 외부 호출 경고(UI·API·Markdown·Compare·CI) | IMPLEMENTED | PASSED(로컬) · 원격 CI `NOT_RUN` · 브랜치 `feat/connection-usage-warnings` | — |
 
 개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다.
 
@@ -49,12 +51,28 @@
 | Phase 5 원격 CI (UI + Starter + MySQL 8.4.9 통합 10건 포함) | PASSED | [CI 51745707749](https://github.com/guseoh/Scree/actions/runs/51745707749) — `ubuntu-latest`(2m 8s, MySQL 8.4.9 OSIV/Flush/N+1/`REQUIRES_NEW` 10건 포함) · `windows-latest`(2m 16s) 통과. |
 | Phase 6 로컬 벤치마크·병목 실험·로컬 배포 | PASSED | `.\gradlew.bat --no-daemon publishToMavenLocal build :testbed:compileIntegrationTestJava` (`BUILD SUCCESSFUL in 1m 13s`, Java 총 50건 + `ScreeOverheadBenchmarkTest` 자체 오버헤드 & 4대 병목 Before-After 실측 + 3개 아티팩트 로컬 Maven 배포). [검증 결과](../../results/phase-06.md) |
 | Phase 6 원격 CI (UI + 벤치마크 + MySQL 8.4.9 통합 13건 포함) | PASSED | [CI 51758586396](https://github.com/guseoh/Scree/actions/runs/51758586396) — `ubuntu-latest`(1m 51s, `TestbedMysqlTest` 10건 + `Phase6MysqlExperimentsTest` 3건 포함) · `windows-latest`(2m 10s) 통과. |
+| 실서비스 결함 5건 로컬 빌드·단위 테스트 (2026-12-27) | PASSED | `.\gradlew.bat --no-daemon --offline --parallel --continue build :testbed:compileIntegrationTestJava` 성공 (Java 71건: analyzer 15, capture 21, core 9, server 15, starter 11). `ui/`에서 `npx vitest run` 17건, `npm run build` 통과. |
+| 실서비스 결함 5건 로컬 MySQL 통합 테스트 | PASSED | `.\gradlew.bat --no-daemon --offline :testbed:integrationTest` 성공 (13건, 1m 30s). |
+| 실서비스 캡처 재분석 | PASSED | 실제 부하 캡처 2건의 복사본을 새 CLI·서버로 분석. 개인화 추천은 요청당 Lease 38.0, Lease당 SQL 1.0, **요청당 SQL 38.0**. 같은 SQL의 요청당 반복은 임계치 5 미만이라 N+1 의심은 0건 유지. 개선 후 캡처의 OSIV는 1건에서 0건이 되고 커밋 후 유휴 1건으로 분류됐다. |
+| SQL 화면 브라우저 확인 | PASSED | 시간 막대가 80/52/49px로 비율대로 표시. 예전 캡처는 SQL이 512자에서 이미 잘려 112건 중 101종만 문장으로 구분되므로 Fingerprint와 안내를 표시한다. 뒷부분을 채운 **합성 캡처**에서는 112건이 모두 다르게 보였다. |
+| 측정 실패 격리·커넥션 경고 로컬 빌드 (2026-12-27) | PASSED | `.\gradlew.bat --no-daemon --offline --parallel --continue build :testbed:compileIntegrationTestJava` 성공 (Java 79건: analyzer 18, capture 24, core 9, server 17, starter 11). `ui/`에서 `npx vitest run` 17건, `npm run build` 통과. |
+| 측정 실패 격리·커넥션 경고 로컬 MySQL 통합 테스트 | PASSED | `.\gradlew.bat --no-daemon --offline :testbed:integrationTest` 성공 (13건, 55s). |
+| 측정 오류 전수 주입 | PASSED | `MeasurementFaultIsolationTest`: 요청 1건(중첩 트랜잭션·SQL 실패·획득 실패·외부 호출 포함)이 측정 코드에 진입하는 모든 순번에 오류 3종을 하나씩 주입. 앱 결과·예외·커넥션 반납이 그대로이고 실패가 1건으로 집계됐다. 격리 `catch` 8곳을 하나씩 제거하면 모두 테스트가 실패하는 것도 확인했다. 락 폴러와 Starter 자동 등록의 격리는 이 테스트 범위 밖이다. |
+| 외부 호출 저장 결함 | PASSED | Lease 2개를 쥔 채 외부 호출을 하면 `jdbc_operations` 기본 키가 충돌해 캡처 저장이 실패했다. 실패 테스트로 재현한 뒤 키에 `lease_id`를 추가했다. 예전 키의 실제 DB 복사본은 9,038행을 유지한 채 변환되고 `integrity_check`가 `ok`였다. |
+| 커넥션 경고 실제 캡처 확인 | PASSED | 실제 부하 캡처 2건에서 개인화 추천 라우트만 반복 획득으로 표시(요청 5건, 요청당 38번). 동시 점유와 측정 실패 표시는 **합성 캡처**, 트랜잭션 안 외부 호출은 데모·합성 캡처로 브라우저에서 확인. |
+| 자체 오버헤드 전후 비교 | PASSED | JMH `-wi 2 -i 5 -f 2 -w 1 -r 1`, 커밋 `f31518a` → 이번 변경. IDLE 1.357 ± 0.044 → 1.408 ± 0.252 µs, CAPTURING(NORMALIZED) 14.231 ± 3.134 → 12.882 ± 2.764 µs, 원본 Hikari 1.415 ± 0.127 → 1.255 ± 0.060 µs. 차이가 오차 범위 안이라 비용 변화는 확인되지 않았다. 다른 컨테이너가 실행 중인 PC에서 측정했다. |
+| 미검증 | NOT_RUN | 원격 CI. IN 값 1만 개를 실제 서비스에 다시 보내는 재현(단위 테스트로만 확인). 새 코드로 실서비스를 다시 캡처한 전체 SQL 표시와 동시 점유·외부 호출 경고. |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
 ## 인계
 
 Phase 0~6 로드맵, Hardening 4, UI/UX 개편, 그리고 고도화 Track A~D까지 모두 구현·검증 완료되어 `main`에 반영되었다.
+
+실서비스 적용에서 찾은 결함 5건은 작업 트리에 구현돼 있고 아직 커밋하지 않았다. 다음 작업 후보와 순서는 [경쟁·후기 조사와 개선안](../research/2026-12-competitor-and-user-review.md)의 P1을 따른다.
+
+- OSIV 판정이 좁아졌다. `--max-osiv 0`만 쓰던 CI는 커밋 후 유휴 점유를 더는 막지 않으므로, 필요하면 `--max-post-tx-idle`을 함께 쓴다.
+- 이미 저장된 캡처의 OSIV·유휴 값은 다시 색인(Reindex)해야 새 기준으로 바뀐다. 요청 단위 N+1은 다시 색인하지 않아도 계산된다.
 
 1. `experiments/pawcycle-integration.md` 절차에 따라 실제 `pawcycle-commerce` 로컬 k6 부하 테스트에 부착해 실서비스 Before-After 리포트 채집
 2. Phase 0~6 완결 해설 글(`docs/guides/phase-00~06*.md`) 기반 기술 블로그 발행 및 Maven Central 정식 배포(선택)

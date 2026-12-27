@@ -2,6 +2,8 @@ package io.github.guseoh.scree.capture;
 
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
+import io.github.guseoh.scree.core.event.NormalizedSql;
 import io.github.guseoh.scree.core.event.SafeError;
 import io.github.guseoh.scree.core.event.ScreeEvent;
 import io.github.guseoh.scree.core.event.SqlFingerprintMode;
@@ -20,19 +22,29 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
  * Owns one bounded capture session and its single background batch-flushing JSONL writer.
  * Hot path avoids global monitors using a packed CAS state word, LongAdder counters, and non-blocking offer.
+ *
+ * <p>Measurement must never fail the application. {@link #begin()} and {@link #record} never throw; callers build
+ * their event inside a guard and call {@link #abandon} when that fails. Failures are counted and reported.
+ * Not final only so that tests in this package can inject failures; every constructor is package-private or private.
  */
-public final class CaptureSession implements AutoCloseable {
+public class CaptureSession implements AutoCloseable {
     private static final long ACCEPTING_BIT = 1L << 63;
+    /** Repeated executions carry only this prefix; the first execution of a fingerprint carries the full template. */
+    static final int REPEATED_TEMPLATE_LENGTH = 512;
+    private static final int MAX_TRACKED_FULL_TEMPLATES = 10_000;
     private static final Pattern SQL_STATE_PATTERN = Pattern.compile("[A-Z0-9]{5}");
     private static final String SCREE_VERSION = resolveScreeVersion();
 
@@ -48,11 +60,16 @@ public final class CaptureSession implements AutoCloseable {
     private final AtomicLong publishing = new AtomicLong();
     private final LongAdder observed = new LongAdder();
     private final LongAdder dropped = new LongAdder();
+    /** Observations lost because the measurement code itself failed. */
+    private final LongAdder observationFailures = new LongAdder();
+    /** Executions recorded without SQL identity because the statement text could not be analyzed. */
+    private final LongAdder sqlAnalysisFailures = new LongAdder();
     private final AtomicLong openLeases = new AtomicLong();
     private final AtomicLong written = new AtomicLong();
     private final AtomicLong sealedAt = new AtomicLong(-1L);
     private final AtomicLong sealedInFlight = new AtomicLong(-1L);
     private final ArrayBlockingQueue<ScreeEvent> queue;
+    private final Set<String> fullTemplatesSent = ConcurrentHashMap.newKeySet();
     private final Thread writerThread;
     final CaptureContext context = new CaptureContext();
 
@@ -197,20 +214,65 @@ public final class CaptureSession implements AutoCloseable {
         return TimeUnit.NANOSECONDS.toMillis(now());
     }
 
-    Observation begin() {
-        while (true) {
-            long current = state.get();
-            if ((current & ACCEPTING_BIT) == 0L) {
-                return null;
-            }
-            if (state.compareAndSet(current, current + 1L)) {
-                break;
-            }
+    /** Returns the active session, or null when there is none or it cannot be resolved. */
+    static CaptureSession currentOrNull(Supplier<CaptureSession> sessionSupplier) {
+        try {
+            return sessionSupplier.get();
+        } catch (Throwable failure) {
+            return null;
         }
-        long threadId = Thread.currentThread().threadId();
-        Long requestId = context.requestId();
-        Long transactionId = context.transactionId();
-        return new Observation(now(), threadId, requestId, transactionId);
+    }
+
+    /** Starts one observation, or returns null when the caller should run without observing. Never throws. */
+    Observation begin() {
+        boolean entered = false;
+        try {
+            while (!entered) {
+                long current = state.get();
+                if ((current & ACCEPTING_BIT) == 0L) {
+                    return null;
+                }
+                entered = state.compareAndSet(current, current + 1L);
+            }
+            long threadId = Thread.currentThread().threadId();
+            Long requestId = context.requestId();
+            Long transactionId = context.transactionId();
+            return new Observation(now(), threadId, requestId, transactionId);
+        } catch (Throwable failure) {
+            if (entered) {
+                state.decrementAndGet();
+            }
+            observationFailed();
+            return null;
+        }
+    }
+
+    /** Ends an observation whose event could not be built and counts the loss. */
+    void abandon(Observation call) {
+        cancel(call);
+        observationFailed();
+    }
+
+    void observationFailed() {
+        observationFailures.increment();
+    }
+
+    void sqlAnalysisFailed() {
+        sqlAnalysisFailures.increment();
+    }
+
+    /**
+     * Returns the template to store on one JDBC_EXECUTE event. Long templates are written in full only once per
+     * fingerprint so that lookalike queries stay distinguishable without multiplying the size of every event.
+     */
+    String templateFor(NormalizedSql sql) {
+        if (sql == null || sql.template() == null || sql.template().length() <= REPEATED_TEMPLATE_LENGTH) {
+            return sql == null ? null : sql.template();
+        }
+        if (fullTemplatesSent.size() < MAX_TRACKED_FULL_TEMPLATES && fullTemplatesSent.add(sql.fingerprint())) {
+            return sql.template();
+        }
+        return sql.template().substring(0, REPEATED_TEMPLATE_LENGTH);
     }
 
     void cancel(Observation call) {
@@ -219,6 +281,7 @@ public final class CaptureSession implements AutoCloseable {
         }
     }
 
+    /** Enqueues the event and ends the observation. Never throws. */
     void record(Observation call, ScreeEvent event, int leaseDelta) {
         if (call == null) {
             return;
@@ -238,7 +301,13 @@ public final class CaptureSession implements AutoCloseable {
             }
             if (!queue.offer(event)) {
                 dropped.increment();
+                if (event instanceof JdbcExecuteEvent ex && ex.sqlTemplate() != null
+                        && ex.sqlTemplate().length() > REPEATED_TEMPLATE_LENGTH) {
+                    fullTemplatesSent.remove(ex.sqlFingerprint()); // let a later execution carry the full text
+                }
             }
+        } catch (Throwable failure) {
+            observationFailed();
         } finally {
             publishing.decrementAndGet();
             state.decrementAndGet();
@@ -332,7 +401,9 @@ public final class CaptureSession implements AutoCloseable {
                     summary.openLeases(),
                     summary.inFlight(),
                     summary.writerFailed(),
-                    summary.drainTimedOut()
+                    summary.drainTimedOut(),
+                    summary.observationFailures(),
+                    summary.sqlAnalysisFailures()
             );
             ScreeEventJson.writeLine(output, end);
             output.flush();
@@ -345,7 +416,7 @@ public final class CaptureSession implements AutoCloseable {
                 seal();
             }
             Thread.currentThread().interrupt();
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | Error failure) {
             writerFailed = true;
             seal();
         } catch (InterruptedException interrupted) {
@@ -438,7 +509,8 @@ public final class CaptureSession implements AutoCloseable {
         long recordedInFlight = sealedInFlight.get();
         long activeNow = state.get() & ~ACCEPTING_BIT;
         return new Summary(obs, wrt, drp, Math.max(0L, obs - wrt - drp), openLeases.get(),
-                recordedInFlight >= 0L ? recordedInFlight : activeNow, writerFailed, drainTimedOut, finished);
+                recordedInFlight >= 0L ? recordedInFlight : activeNow, writerFailed, drainTimedOut, finished,
+                observationFailures.sum(), sqlAnalysisFailures.sum());
     }
 
     record Observation(long start, long threadId, Long requestId, Long transactionId) {}
@@ -451,7 +523,9 @@ public final class CaptureSession implements AutoCloseable {
             long openLeases,
             long inFlight,
             boolean writerFailed,
-            boolean drainTimedOut
+            boolean drainTimedOut,
+            long observationFailures,
+            long sqlAnalysisFailures
     ) {}
 
     record CaptureMeta(
@@ -468,18 +542,20 @@ public final class CaptureSession implements AutoCloseable {
     ) {}
 
     public record Summary(long observed, long written, long dropped, long unwritten, long openLeases,
-                          long inFlight, boolean writerFailed, boolean drainTimedOut, boolean finished) {
+                          long inFlight, boolean writerFailed, boolean drainTimedOut, boolean finished,
+                          long observationFailures, long sqlAnalysisFailures) {
         public boolean complete() {
             return finished && drained();
         }
 
         public boolean drained() {
             return dropped == 0 && unwritten == 0 && openLeases == 0 && inFlight == 0
-                    && !writerFailed && !drainTimedOut;
+                    && !writerFailed && !drainTimedOut && observationFailures == 0;
         }
 
         public SummaryDto toDto() {
-            return new SummaryDto(observed, written, dropped, unwritten, openLeases, inFlight, writerFailed, drainTimedOut);
+            return new SummaryDto(observed, written, dropped, unwritten, openLeases, inFlight, writerFailed, drainTimedOut,
+                    observationFailures, sqlAnalysisFailures);
         }
     }
 }

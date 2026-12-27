@@ -32,11 +32,15 @@ final class DbSessionIdResolver {
         if (connection == null) {
             return OptionalLong.empty();
         }
-        OptionalLong mysql = ConnectorJSessionId.read(connection);
-        if (mysql.isPresent()) {
-            return mysql;
+        try {
+            OptionalLong mysql = ConnectorJSessionId.read(connection);
+            if (mysql.isPresent()) {
+                return mysql;
+            }
+            return readPostgresBackendPid(connection);
+        } catch (Throwable unavailable) {
+            return OptionalLong.empty(); // the lease is still recorded, with an UNAVAILABLE session
         }
-        return readPostgresBackendPid(connection);
     }
 
     static OptionalLong readPostgresBackendPid(Connection connection) {

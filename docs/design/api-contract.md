@@ -139,7 +139,12 @@
     "leaseDurationMs": { "p50": 45.2, "p95": 318.7, "p99": 612.4, "max": 890.1 },
     "lockWaitObservations": 142,
     "nPlusOneSuspectedLeases": 310,
-    "osivExtendedLeases": 42
+    "osivExtendedLeases": 42,
+    "nPlusOneSuspectedRequests": 305,
+    "postTxIdleHoldLeases": 6,
+    "repeatedAcquireRequests": 12,
+    "concurrentLeaseRequests": 0,
+    "externalIoInTxCalls": 40
   },
   "attributionBreakdown": [
     { "category": "JDBC_EXECUTE", "totalNanos": 41200000000, "ratio": 0.54 },
@@ -157,11 +162,40 @@
       "avgLeasesPerRequest": 1.02,
       "p95AcquireWaitMs": 540.3,
       "p95LeaseDurationMs": 390.8,
-      "avgSqlPerLease": 14.2
+      "avgSqlPerLease": 14.2,
+      "avgSqlPerRequest": 14.5
+    }
+  ],
+  "connectionWarnings": [
+    {
+      "type": "EXTERNAL_IO_IN_TX",
+      "route": "POST /api/orders/checkout",
+      "requestCount": 40,
+      "maxPerRequest": 1,
+      "sampleLeaseId": 812,
+      "target": "pay.example",
+      "callCount": 40,
+      "totalCallMs": 9120.0
+    },
+    {
+      "type": "REPEATED_ACQUIRE",
+      "route": "GET /api/recommendations",
+      "requestCount": 12,
+      "maxPerRequest": 38,
+      "sampleLeaseId": 152,
+      "target": null,
+      "callCount": 0,
+      "totalCallMs": 0.0
     }
   ]
 }
 ```
+
+- `nPlusOneSuspectedRequests`: 한 요청의 모든 Lease를 합쳐 같은 SQL이 임계치 이상 반복된 요청 수. 짧은 커넥션을 여러 번 빌리는 요청은 Lease 기준으로는 보이지 않는다.
+- `osivExtendedLeases`: 트랜잭션이 끝난 뒤 **SQL을 실행한** Lease만 센다.
+- `postTxIdleHoldLeases`: 트랜잭션이 끝난 뒤 SQL 없이 5ms 이상 쥐고 있던 Lease. OSIV와 구분하며 두 값은 겹치지 않는다.
+- `connectionWarnings`: 커넥션 사용 경고. 유형마다 최대 10개이며 판정 기준은 [시스템 설계 7.5](system-design.md#75-커넥션-사용-경고)에 있다. `sampleLeaseId`는 가장 심한 사례의 Lease다.
+- `warnings`: `코드` 또는 `코드:횟수` 문자열. `OBSERVATION_FAILED:n`은 Scree 측정 오류로 이벤트 n건을 잃어 캡처가 `INCOMPLETE`라는 뜻이다. `SQL_ANALYSIS_FAILED:n`은 실행은 기록했지만 SQL 식별자가 없는 건수이며 완전성은 유지된다.
 
 ### 2.4 커넥션 풀 타임라인 · `GET /api/captures/{captureId}/timeline`
 
@@ -169,7 +203,7 @@
 - `fromNanos`, `toNanos` (선택: SQLite 시간창 인덱스 조회)
 - `route` (선택: 특정 라우트 필터)
 - `pool` (선택: 멀티 DataSource 캡처 시 특정 커넥션 풀 이름 필터)
-- `onlyContended` (선택: 락 관측 또는 긴 대기/점유/OSIV Lease만)
+- `onlyContended` (선택: 락 관측 또는 긴 대기/점유/OSIV/커밋 후 유휴 Lease만)
 - `limit` (기본 `2000`, 최대 `10000`)
 
 **Response**
@@ -197,6 +231,7 @@
           "txEndOffsetNanos": 1588000000,
           "leaseStatus": "CLOSED",
           "osivExtended": false,
+          "postTxIdleHold": false,
           "hasLockWait": true,
           "slices": [
             { "category": "JDBC_EXECUTE", "startOffsetNanos": 1246000000, "endOffsetNanos": 1390000000 },
@@ -227,7 +262,7 @@
 ### 2.5 단일 Lease 상세 드릴다운 · `GET /api/captures/{captureId}/leases/{leaseId}`
 
 반환 내용:
-- Lease 기본 메타(`mysqlConnectionId`, `mysqlSessionStatus`, `acquiredRequestId`, `acquiredTransactionId`, `routeTemplate`, `leaseStatus`, `osivExtended`, `hasLockWait`, `hasOverlappingEvents`, `callSite` — 50ms 이상 슬로우 Lease 시 `Class.method(File.java:line)`)
+- Lease 기본 메타(`mysqlConnectionId`, `mysqlSessionStatus`, `acquiredRequestId`, `acquiredTransactionId`, `routeTemplate`, `leaseStatus`, `osivExtended`, `postTxIdleHold`, `hasLockWait`, `hasOverlappingEvents`, `callSite` — 50ms 이상 슬로우 Lease 시 `Class.method(File.java:line)`)
 - 획득 시도 정보(`acquireWaitNanos`) 및 트랜잭션 요약(`transaction`: `managerType`, `outcome`, `start/end/durationNanos`)
 - 배타적 시간 분해(`slices[]`) 및 합계 불변식 검증 결과(`slicesSumNanos`, `slicesExactMatch`)
 - 해당 Lease 내 전체 `operations[]`(JDBC 호출 + 상관분석된 `EXTERNAL_IO` 외부 HTTP 호출 포함: `category`, `jdbcMethod`, `sqlFingerprint`, `sqlTemplate`, `start/end/duration`, `outcome`, `error?`)
@@ -286,6 +321,8 @@
       "p95DurationMs": 11.2,
       "maxPerLeaseRepeat": 24,
       "nPlusOneSuspectedLeases": 180,
+      "maxPerRequestRepeat": 24,
+      "nPlusOneSuspectedRequests": 178,
       "affectedRoutes": ["GET /api/orders"],
       "sampleLeaseIds": [12, 19, 34]
     }
@@ -306,7 +343,12 @@
     "lockWaitObservations": { "base": 142, "target": 12, "delta": -130 },
     "totalLeases": { "base": 1247, "target": 1240, "delta": -7 },
     "nPlusOneSuspectedLeases": { "base": 310, "target": 0, "delta": -310 },
-    "osivExtendedLeases": { "base": 42, "target": 0, "delta": -42 }
+    "osivExtendedLeases": { "base": 42, "target": 0, "delta": -42 },
+    "nPlusOneSuspectedRequests": { "base": 305, "target": 0, "delta": -305 },
+    "postTxIdleHoldLeases": { "base": 6, "target": 0, "delta": -6 },
+    "repeatedAcquireRequests": { "base": 12, "target": 0, "delta": -12 },
+    "concurrentLeaseRequests": { "base": 0, "target": 0, "delta": 0 },
+    "externalIoInTxCalls": { "base": 40, "target": 0, "delta": -40 }
   },
   "attributionDiff": [
     { "category": "JDBC_EXECUTE", "baseRatio": 0.54, "targetRatio": 0.48, "baseTotalMs": 41200.0, "targetTotalMs": 9800.0 }
@@ -317,7 +359,9 @@
       "baseP95LeaseMs": 290.4,
       "targetP95LeaseMs": 38.1,
       "baseAvgSqlPerLease": 21.0,
-      "targetAvgSqlPerLease": 2.0
+      "targetAvgSqlPerLease": 2.0,
+      "baseAvgSqlPerRequest": 21.4,
+      "targetAvgSqlPerRequest": 2.0
     }
   ],
   "sqlDiffs": [
@@ -347,7 +391,7 @@
 | --- | --- | --- |
 | `SNAPSHOT` | Server → Client | 연결 직후 또는 재연결(`RESYNC`) 시 현재 캡처 상태·누적 KPI·최근 슬라이딩 윈도우(예: 최근 10초) 전달 |
 | `LIVE_TICK` | Server → Client | 250~500ms 주기 라이브 KPI, 신규 완료 Lease/Slice 배치, 실패 획득, 신규 락 엣지 전달 |
-| `ALERT` | Server → Client | 락 경합 급증, 큐 드롭 발생, N+1 임계치 초과 등 실시간 주의 이벤트 |
+| `ALERT` | Server → Client | 락 경합 급증, 큐 드롭 발생, N+1 임계치 초과, 커넥션 사용 경고(라우트마다 1회), 측정 실패(캡처 종료 시) 등 주의 이벤트 |
 | `CAPTURE_COMPLETED` | Server → Client | 캡처 중지 + 잔여 Tail + SQLite 최종 확정 완료 알림 (UI가 전체 탐색 모드로 전환) |
 | `CAPTURE_FAILED` | Server → Client | Target 오류, Writer 실패, Drain 타임아웃 등 비정상 종료 알림 |
 | `RESYNC` | Client → Server | `seq` 번호 갭 감지 시 클라이언트가 `SNAPSHOT` 재전송 요청 |
@@ -381,6 +425,7 @@
       "route": "POST /api/orders/checkout",
       "hasLockWait": true,
       "osivExtended": false,
+      "postTxIdleHold": false,
       "slices": [
         { "category": "JDBC_EXECUTE", "startOffsetNanos": 10066000000, "endOffsetNanos": 10210000000 },
         { "category": "NON_JDBC_RESIDUAL", "startOffsetNanos": 10210000000, "endOffsetNanos": 10388000000 },
@@ -469,4 +514,4 @@
 | `scree [serve] [--host] [--port] [--home] [--target] [--ui-dir]` | 로컬 웹 서버 및 WebSocket 허브 기동 (기본 `127.0.0.1:19420`) | `0` (정상 종료) / `2` (인자 오류) |
 | `scree analyze <events.jsonl> [--format text\|json\|md] [--output <file>]` | 단일 `events.jsonl` 오프라인 분석 및 리포트 출력 | `0` / `2` |
 | `scree compare <base.jsonl> <target.jsonl> [--format text\|json\|md] [--output <file>]` | 두 `events.jsonl`의 Before-After 정량 비교 | `0` / `2` |
-| `scree check <events.jsonl> [--max-p95-wait-ms N] [--max-p95-hold-ms N] [--max-failed-acquires N] [--max-n-plus-one N] [--max-osiv N] [--max-lock-waits N] [--require-complete] [--format text\|json]` | CI 회귀 게이트 평가 | `0` (통과) / `1` (임계치 위반) / `2` (인자 오류) |
+| `scree check <events.jsonl> [--max-p95-wait-ms N] [--max-p95-hold-ms N] [--max-failed-acquires N] [--max-n-plus-one N] [--max-n-plus-one-requests N] [--max-osiv N] [--max-post-tx-idle N] [--max-lock-waits N] [--max-repeated-acquire-requests N] [--max-concurrent-lease-requests N] [--max-external-io-in-tx N] [--require-complete] [--format text\|json]` | CI 회귀 게이트 평가 | `0` (통과) / `1` (임계치 위반) / `2` (인자 오류) |

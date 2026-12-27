@@ -25,8 +25,8 @@ public final class CallSiteResolver {
                     .findFirst()
                     .map(CallSiteResolver::formatFrame)
                     .orElse(null));
-        } catch (RuntimeException ignored) {
-            return null;
+        } catch (Throwable ignored) {
+            return null; // the lease release is still recorded, without a call site
         }
     }
 

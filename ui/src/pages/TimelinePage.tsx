@@ -106,7 +106,7 @@ export function TimelinePage({
           if (routeFilter && lease.route !== routeFilter) return false;
           if (onlyContended) {
             const waited = lease.startOffsetNanos - lease.acquireStartNanos > 0;
-            if (!lease.hasLockWait && !lease.osivExtended && !waited) return false;
+            if (!lease.hasLockWait && !lease.osivExtended && !lease.postTxIdleHold && !waited) return false;
           }
           return true;
         }),

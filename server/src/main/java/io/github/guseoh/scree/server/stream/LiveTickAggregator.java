@@ -1,6 +1,7 @@
 package io.github.guseoh.scree.server.stream;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
+import io.github.guseoh.scree.analyzer.ConnectionUsageAnalyzer;
 import io.github.guseoh.scree.analyzer.JdbcOperationMapper;
 import io.github.guseoh.scree.analyzer.OsivDetector;
 import io.github.guseoh.scree.analyzer.TemporalAttributionEngine;
@@ -90,6 +91,10 @@ public final class LiveTickAggregator implements AutoCloseable {
     private final Map<Long, String> routeByRequest = boundedLruMap(MAX_BOUNDED_INDEX);
     private final Map<Long, Long> txEndByTxId = boundedLruMap(MAX_BOUNDED_INDEX);
     private final Map<Long, Long> requestIdByLease = boundedLruMap(MAX_RECENT_LEASES * 2);
+    private final Map<Long, Map<String, RepeatCount>> repeatsByRequest = boundedLruMap(MAX_BOUNDED_INDEX);
+    private final Map<Long, RequestUse> useByRequest = boundedLruMap(MAX_BOUNDED_INDEX);
+    /** Each usage pattern is alerted once per route; the overview reports the totals. */
+    private final Set<String> alertedUsage = new HashSet<>();
     private final Deque<LiveLeaseItem> recentLeases = new ArrayDeque<>(MAX_RECENT_LEASES);
     private final Deque<LiveFailedAcquireItem> recentFailedAcquires = new ArrayDeque<>(MAX_RECENT_FAILED);
     private final Deque<PollGapView> recentPollGaps = new ArrayDeque<>(MAX_RECENT_GAPS);
@@ -197,6 +202,10 @@ public final class LiveTickAggregator implements AutoCloseable {
                     routeByRequest.put(http.requestId(), route);
                     backfillRouteLocked(http.requestId(), route);
                 }
+                if (http.requestId() != null) {
+                    alertRequestRepeatsLocked(http.requestId(), http.endOffsetNanos());
+                    alertConnectionUsageLocked(http.requestId(), http.endOffsetNanos());
+                }
                 dirty = true;
             }
             case TxBoundaryEvent tx -> {
@@ -213,8 +222,10 @@ public final class LiveTickAggregator implements AutoCloseable {
                     long connId = acq.mysqlConnectionId() != null ? acq.mysqlConnectionId() : -1L;
                     openLeases.put(acq.leaseId(), new OpenLease(
                             acq.leaseId(), connId, acq.startOffsetNanos(), acq.endOffsetNanos(),
-                            acq.requestId(), acq.transactionId(), acq.jvmThreadId()));
+                            acq.requestId(), acq.transactionId(), acq.jvmThreadId(), acq.poolName()));
                     if (acq.requestId() != null) {
+                        useByRequest.computeIfAbsent(acq.requestId(), ignored -> new RequestUse())
+                                .acquired(acq.poolName());
                         requestIdByLease.put(acq.leaseId(), acq.requestId());
                     }
                 } else if ("FAILURE".equals(acq.outcome())) {
@@ -235,16 +246,24 @@ public final class LiveTickAggregator implements AutoCloseable {
                 if (lease != null) {
                     lease.addOp(JdbcOperationMapper.fromEvent(ex));
                     if (ex.sqlFingerprint() != null) {
-                        lease.fpCounts.merge(ex.sqlFingerprint(), 1, Integer::sum);
+                        int leaseRepeat = lease.fpCounts.merge(ex.sqlFingerprint(), 1, Integer::sum);
+                        Long requestId = ex.requestId() != null ? ex.requestId() : lease.requestId;
+                        if (requestId != null) {
+                            repeatsByRequest.computeIfAbsent(requestId, ignored -> new HashMap<>())
+                                    .computeIfAbsent(ex.sqlFingerprint(), ignored -> new RepeatCount())
+                                    .add(leaseRepeat);
+                        }
                     }
                 }
             }
             case ExternalIoEvent io -> {
                 observedEvents++;
+                boolean insideLease = false;
                 for (OpenLease lease : openLeases.values()) {
                     boolean sameCtx = (lease.requestId != null && lease.requestId.equals(io.requestId()))
                             || (lease.requestId == null && io.requestId() == null && lease.jvmThreadId == io.jvmThreadId());
                     if (sameCtx && io.endOffsetNanos() > lease.startOffsetNanos) {
+                        insideLease = true;
                         String host = io.targetHost() == null ? "" : io.targetHost();
                         String path = io.targetPath() == null ? "" : io.targetPath();
                         String target = (io.httpMethod() == null ? "" : io.httpMethod() + " ") + host + path
@@ -257,6 +276,11 @@ public final class LiveTickAggregator implements AutoCloseable {
                                 null, null, io.startOffsetNanos(), io.endOffsetNanos(), io.durationNanos()));
                     }
                 }
+                if (insideLease && io.transactionId() != null && io.requestId() != null) {
+                    RequestUse use = useByRequest.computeIfAbsent(io.requestId(), ignored -> new RequestUse());
+                    use.externalCallsInTx++;
+                    use.externalHost = io.targetHost();
+                }
             }
             case LeaseReleaseEvent rel -> {
                 observedEvents++;
@@ -265,6 +289,10 @@ public final class LiveTickAggregator implements AutoCloseable {
                     lease.addOp(JdbcOperationMapper.fromEvent(rel));
                     if ("SUCCESS".equals(rel.outcome())) {
                         openLeases.remove(rel.leaseId());
+                        RequestUse use = lease.requestId == null ? null : useByRequest.get(lease.requestId);
+                        if (use != null) {
+                            use.released(lease.poolName);
+                        }
                         completeLeaseLocked(lease, rel);
                     }
                 }
@@ -306,6 +334,13 @@ public final class LiveTickAggregator implements AutoCloseable {
                             end.endOffsetNanos()));
                     lastAlertedDropped = droppedEvents;
                 }
+                if (end.observationFailures() > 0) {
+                    pendingAlerts.add(new PendingAlert(
+                            "WARN", "OBSERVATION_FAILED",
+                            "Scree lost " + end.observationFailures() + " observations because its own measurement failed. "
+                                    + "The application was not affected.",
+                            end.endOffsetNanos()));
+                }
                 dirty = true;
             }
             default -> {
@@ -318,6 +353,51 @@ public final class LiveTickAggregator implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    /** Repeats spread over many leases of one request never reach the per-lease threshold, so check them at request end. */
+    private void alertRequestRepeatsLocked(long requestId, long endNanos) {
+        Map<String, RepeatCount> repeats = repeatsByRequest.remove(requestId);
+        if (repeats == null) {
+            return;
+        }
+        for (Map.Entry<String, RepeatCount> entry : repeats.entrySet()) {
+            RepeatCount count = entry.getValue();
+            if (count.total >= CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD
+                    && count.maxPerLease < CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD) {
+                pendingAlerts.add(new PendingAlert(
+                        "INFO", "N_PLUS_ONE_DETECTED",
+                        "Request #" + requestId + " repeated SQL fingerprint " + entry.getKey()
+                                + " " + count.total + " times across several leases.",
+                        endNanos));
+            }
+        }
+    }
+
+    private void alertConnectionUsageLocked(long requestId, long endNanos) {
+        RequestUse use = useByRequest.remove(requestId);
+        if (use == null) {
+            return;
+        }
+        String route = routeByRequest.getOrDefault(requestId, "Request #" + requestId);
+        if (use.maxHeld >= ConnectionUsageAnalyzer.CONCURRENT_LEASE_THRESHOLD) {
+            alertUsageOnceLocked("WARN", ConnectionUsageAnalyzer.CONCURRENT_LEASES, route,
+                    " held " + use.maxHeld + " connections of one pool at the same time.", endNanos);
+        }
+        if (use.externalCallsInTx > 0) {
+            alertUsageOnceLocked("WARN", ConnectionUsageAnalyzer.EXTERNAL_IO_IN_TX, route,
+                    " called " + use.externalHost + " inside a transaction while holding a connection.", endNanos);
+        }
+        if (use.acquired >= ConnectionUsageAnalyzer.REPEATED_ACQUIRE_THRESHOLD) {
+            alertUsageOnceLocked("INFO", ConnectionUsageAnalyzer.REPEATED_ACQUIRE, route,
+                    " borrowed a connection " + use.acquired + " times in one request.", endNanos);
+        }
+    }
+
+    private void alertUsageOnceLocked(String severity, String code, String route, String message, long atNanos) {
+        if (alertedUsage.size() < MAX_BOUNDED_INDEX && alertedUsage.add(code + ' ' + route)) {
+            pendingAlerts.add(new PendingAlert(severity, code, route + message, atNanos));
         }
     }
 
@@ -348,7 +428,8 @@ public final class LiveTickAggregator implements AutoCloseable {
     private static LiveLeaseItem withRoute(LiveLeaseItem item, String route) {
         return new LiveLeaseItem(item.leaseId(), item.mysqlConnectionId(), item.acquireStartNanos(),
                 item.startOffsetNanos(), item.endOffsetNanos(), route,
-                item.hasLockWait(), item.osivExtended(), item.txEndOffsetNanos(), item.slices());
+                item.hasLockWait(), item.osivExtended(), item.txEndOffsetNanos(), item.slices(),
+                item.postTxIdleHold());
     }
 
     private void completeLeaseLocked(OpenLease lease, LeaseReleaseEvent rel) {
@@ -365,12 +446,13 @@ public final class LiveTickAggregator implements AutoCloseable {
 
         String route = lease.requestId == null ? null : routeByRequest.get(lease.requestId);
         Long txEnd = OsivDetector.resolveLastTxEndNanos(lease.transactionId, lease.ops, txEndByTxId);
-        boolean osivExtended = OsivDetector.isOsivExtended(txEnd, result.slices(), lease.ops);
+        OsivDetector.PostTxHold postTxHold = OsivDetector.classify(txEnd, result.slices(), lease.ops);
 
         LiveLeaseItem item = new LiveLeaseItem(
                 lease.leaseId, lease.mysqlConnectionId, lease.acquireStartNanos,
                 lease.startOffsetNanos, endNanos, route,
-                lease.hasLockWait, osivExtended, txEnd, List.copyOf(slices));
+                lease.hasLockWait, postTxHold == OsivDetector.PostTxHold.SQL_AFTER_TX, txEnd, List.copyOf(slices),
+                postTxHold == OsivDetector.PostTxHold.IDLE);
         pendingNewLeases.add(item);
         pushBounded(recentLeases, item, MAX_RECENT_LEASES);
 
@@ -519,6 +601,33 @@ public final class LiveTickAggregator implements AutoCloseable {
 
     private record TickBroadcast(LiveTickMessage tick, List<LiveAlertMessage> alerts) {}
 
+    private static final class RepeatCount {
+        int total;
+        int maxPerLease;
+
+        void add(int leaseRepeat) {
+            total++;
+            maxPerLease = Math.max(maxPerLease, leaseRepeat);
+        }
+    }
+
+    private static final class RequestUse {
+        final Map<String, Integer> heldByPool = new HashMap<>();
+        int acquired;
+        int maxHeld;
+        int externalCallsInTx;
+        String externalHost;
+
+        void acquired(String poolName) {
+            acquired++;
+            maxHeld = Math.max(maxHeld, heldByPool.merge(poolName == null ? "" : poolName, 1, Integer::sum));
+        }
+
+        void released(String poolName) {
+            heldByPool.computeIfPresent(poolName, (ignored, held) -> held - 1);
+        }
+    }
+
     private static final class OpenLease {
         final long leaseId;
         final long mysqlConnectionId;
@@ -527,12 +636,13 @@ public final class LiveTickAggregator implements AutoCloseable {
         final Long requestId;
         final Long transactionId;
         final long jvmThreadId;
+        final String poolName;
         final List<JdbcOperationRecord> ops = new ArrayList<>();
         final Map<String, Integer> fpCounts = new HashMap<>();
         boolean hasLockWait;
 
         OpenLease(long leaseId, long mysqlConnectionId, long acquireStartNanos, long startOffsetNanos,
-                  Long requestId, Long transactionId, long jvmThreadId) {
+                  Long requestId, Long transactionId, long jvmThreadId, String poolName) {
             this.leaseId = leaseId;
             this.mysqlConnectionId = mysqlConnectionId;
             this.acquireStartNanos = acquireStartNanos;
@@ -540,6 +650,7 @@ public final class LiveTickAggregator implements AutoCloseable {
             this.requestId = requestId;
             this.transactionId = transactionId;
             this.jvmThreadId = jvmThreadId;
+            this.poolName = poolName == null ? "" : poolName;
         }
 
         void addOp(JdbcOperationRecord op) {

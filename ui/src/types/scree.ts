@@ -72,6 +72,7 @@ export interface RouteSummary {
   p95AcquireWaitMs: number;
   p95LeaseDurationMs: number;
   avgSqlPerLease: number;
+  avgSqlPerRequest: number;
 }
 
 export interface CaptureOverview {
@@ -97,9 +98,28 @@ export interface CaptureOverview {
     lockWaitObservations: number;
     nPlusOneSuspectedLeases: number;
     osivExtendedLeases: number;
+    nPlusOneSuspectedRequests: number;
+    postTxIdleHoldLeases: number;
+    repeatedAcquireRequests: number;
+    concurrentLeaseRequests: number;
+    externalIoInTxCalls: number;
   };
   attributionBreakdown: AttributionBreakdown[];
   topRoutes: RouteSummary[];
+  connectionWarnings: ConnectionWarning[];
+}
+
+export type ConnectionWarningType = 'CONCURRENT_LEASES' | 'EXTERNAL_IO_IN_TX' | 'REPEATED_ACQUIRE';
+
+export interface ConnectionWarning {
+  type: ConnectionWarningType;
+  route: string | null;
+  requestCount: number;
+  maxPerRequest: number;
+  sampleLeaseId: number | null;
+  target: string | null;
+  callCount: number;
+  totalCallMs: number;
 }
 
 export interface TimelineSlice {
@@ -121,6 +141,7 @@ export interface TimelineLease {
   txEndOffsetNanos: number | null;
   leaseStatus: string;
   osivExtended: boolean;
+  postTxIdleHold: boolean;
   hasLockWait: boolean;
   slices: TimelineSlice[];
 }
@@ -226,6 +247,7 @@ export interface LeaseDetailResponse {
   leaseStatus: string;
   hasOverlappingEvents: boolean;
   osivExtended: boolean;
+  postTxIdleHold: boolean;
   hasLockWait: boolean;
   acquireWaitNanos: number;
   startOffsetNanos: number;
@@ -285,6 +307,8 @@ export interface SqlHotspot {
   p95DurationMs: number;
   maxPerLeaseRepeat: number;
   nPlusOneSuspectedLeases: number;
+  maxPerRequestRepeat: number;
+  nPlusOneSuspectedRequests: number;
   affectedRoutes: string[];
   sampleLeaseIds: number[];
 }
@@ -325,6 +349,11 @@ export interface CompareReport {
     totalLeases: CountDelta;
     nPlusOneSuspectedLeases: CountDelta;
     osivExtendedLeases: CountDelta;
+    nPlusOneSuspectedRequests: CountDelta;
+    postTxIdleHoldLeases: CountDelta;
+    repeatedAcquireRequests: CountDelta;
+    concurrentLeaseRequests: CountDelta;
+    externalIoInTxCalls: CountDelta;
   };
   attributionDiff: Array<{
     category: AttributionCategory;
@@ -339,6 +368,8 @@ export interface CompareReport {
     targetP95LeaseMs: number;
     baseAvgSqlPerLease: number;
     targetAvgSqlPerLease: number;
+    baseAvgSqlPerRequest: number;
+    targetAvgSqlPerRequest: number;
   }>;
   sqlDiffs: Array<{
     sqlFingerprint: string;
@@ -372,6 +403,7 @@ export interface LiveLeaseItem {
   route: string | null;
   hasLockWait: boolean;
   osivExtended: boolean;
+  postTxIdleHold: boolean;
   txEndOffsetNanos: number | null;
   slices: TimelineSlice[];
 }

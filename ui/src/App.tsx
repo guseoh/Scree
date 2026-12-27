@@ -289,7 +289,7 @@ function AppShell() {
                 )
               }
             />
-            <Route path="/captures/:id/overview" element={<OverviewPage />} />
+            <Route path="/captures/:id/overview" element={<OverviewPage onSelectLease={(leaseId) => openLease(leaseId)} />} />
             <Route
               path="/captures/:id/timeline"
               element={

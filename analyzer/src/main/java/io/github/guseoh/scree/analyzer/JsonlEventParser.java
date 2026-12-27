@@ -205,7 +205,9 @@ public final class JsonlEventParser {
                     n.path("openLeases").asLong(0L),
                     n.path("inFlight").asLong(0L),
                     n.path("writerFailed").asBoolean(false),
-                    n.path("drainTimedOut").asBoolean(false)
+                    n.path("drainTimedOut").asBoolean(false),
+                    n.path("observationFailures").asLong(0L),
+                    n.path("sqlAnalysisFailures").asLong(0L)
             );
             default -> throw new IllegalArgumentException("Unsupported ScreeEvent type: " + type);
         };

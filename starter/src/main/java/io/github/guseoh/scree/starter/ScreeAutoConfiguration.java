@@ -112,13 +112,18 @@ public class ScreeAutoConfiguration {
         return new BeanPostProcessor() {
             @Override
             public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
-                if (bean instanceof RestTemplate restTemplate) {
-                    List<ClientHttpRequestInterceptor> list = restTemplate.getInterceptors();
-                    if (list.stream().noneMatch(CaptureHttpClientInterceptor.class::isInstance)) {
-                        list.add(interceptor);
+                try {
+                    if (bean instanceof RestTemplate restTemplate) {
+                        List<ClientHttpRequestInterceptor> list = restTemplate.getInterceptors();
+                        if (list.stream().noneMatch(CaptureHttpClientInterceptor.class::isInstance)) {
+                            list.add(interceptor);
+                        }
+                    } else if (bean instanceof RestClient.Builder builder) {
+                        builder.requestInterceptor(interceptor);
                     }
-                } else if (bean instanceof RestClient.Builder builder) {
-                    builder.requestInterceptor(interceptor);
+                } catch (RuntimeException | LinkageError failure) {
+                    log.warn("Scree cannot observe HTTP client bean '{}' ({}). The application continues without it.",
+                            beanName, failure.getClass().getName());
                 }
                 return bean;
             }

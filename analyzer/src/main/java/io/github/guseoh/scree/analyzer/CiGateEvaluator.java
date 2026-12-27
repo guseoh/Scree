@@ -19,8 +19,19 @@ public final class CiGateEvaluator {
             Long maxNPlusOneLeases,
             Long maxOsivLeases,
             Long maxLockWaits,
-            boolean requireComplete
-    ) {}
+            boolean requireComplete,
+            Long maxNPlusOneRequests,
+            Long maxPostTxIdleHolds,
+            Long maxRepeatedAcquireRequests,
+            Long maxConcurrentLeaseRequests,
+            Long maxExternalIoInTxCalls
+    ) {
+        public Thresholds(Double maxP95AcquireWaitMs, Double maxP95LeaseDurationMs, Long maxFailedAcquires,
+                          Long maxNPlusOneLeases, Long maxOsivLeases, Long maxLockWaits, boolean requireComplete) {
+            this(maxP95AcquireWaitMs, maxP95LeaseDurationMs, maxFailedAcquires, maxNPlusOneLeases,
+                    maxOsivLeases, maxLockWaits, requireComplete, null, null, null, null, null);
+        }
+    }
 
     public record Violation(String metric, String actual, String threshold, String message) {}
 
@@ -78,6 +89,46 @@ public final class CiGateEvaluator {
                     String.valueOf(t.maxOsivLeases()),
                     "OSIV extended leases " + overview.osivExtendedLeases()
                             + " exceeds threshold " + t.maxOsivLeases()));
+        }
+        if (t.maxNPlusOneRequests() != null && overview.nPlusOneSuspectedRequests() > t.maxNPlusOneRequests()) {
+            violations.add(new Violation(
+                    "nPlusOneSuspectedRequests",
+                    String.valueOf(overview.nPlusOneSuspectedRequests()),
+                    String.valueOf(t.maxNPlusOneRequests()),
+                    "N+1 suspected requests " + overview.nPlusOneSuspectedRequests()
+                            + " exceeds threshold " + t.maxNPlusOneRequests()));
+        }
+        if (t.maxPostTxIdleHolds() != null && overview.postTxIdleHoldLeases() > t.maxPostTxIdleHolds()) {
+            violations.add(new Violation(
+                    "postTxIdleHoldLeases",
+                    String.valueOf(overview.postTxIdleHoldLeases()),
+                    String.valueOf(t.maxPostTxIdleHolds()),
+                    "Post-transaction idle holds " + overview.postTxIdleHoldLeases()
+                            + " exceeds threshold " + t.maxPostTxIdleHolds()));
+        }
+        if (t.maxRepeatedAcquireRequests() != null && overview.repeatedAcquireRequests() > t.maxRepeatedAcquireRequests()) {
+            violations.add(new Violation(
+                    "repeatedAcquireRequests",
+                    String.valueOf(overview.repeatedAcquireRequests()),
+                    String.valueOf(t.maxRepeatedAcquireRequests()),
+                    "Requests borrowing connections repeatedly " + overview.repeatedAcquireRequests()
+                            + " exceeds threshold " + t.maxRepeatedAcquireRequests()));
+        }
+        if (t.maxConcurrentLeaseRequests() != null && overview.concurrentLeaseRequests() > t.maxConcurrentLeaseRequests()) {
+            violations.add(new Violation(
+                    "concurrentLeaseRequests",
+                    String.valueOf(overview.concurrentLeaseRequests()),
+                    String.valueOf(t.maxConcurrentLeaseRequests()),
+                    "Requests holding several connections at once " + overview.concurrentLeaseRequests()
+                            + " exceeds threshold " + t.maxConcurrentLeaseRequests()));
+        }
+        if (t.maxExternalIoInTxCalls() != null && overview.externalIoInTxCalls() > t.maxExternalIoInTxCalls()) {
+            violations.add(new Violation(
+                    "externalIoInTxCalls",
+                    String.valueOf(overview.externalIoInTxCalls()),
+                    String.valueOf(t.maxExternalIoInTxCalls()),
+                    "External calls inside a transaction " + overview.externalIoInTxCalls()
+                            + " exceeds threshold " + t.maxExternalIoInTxCalls()));
         }
         if (t.maxLockWaits() != null && overview.lockWaitObservations() > t.maxLockWaits()) {
             violations.add(new Violation(

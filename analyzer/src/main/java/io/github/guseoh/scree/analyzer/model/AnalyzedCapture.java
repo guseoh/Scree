@@ -36,7 +36,9 @@ public record AnalyzedCapture(
             Integer lockPollIntervalMs,
             String poolName,
             Integer maxPoolSize,
-            String mysqlServerVersion
+            String mysqlServerVersion,
+            long observationFailures,
+            long sqlAnalysisFailures
     ) {}
 
     public record HttpRequestRecord(
@@ -100,7 +102,8 @@ public record AnalyzedCapture(
             long startOffsetNanos,
             long endOffsetNanos,
             long durationNanos,
-            String callSite
+            String callSite,
+            boolean postTxIdleHold
     ) {
         public ConnectionLeaseRecord(
                 long leaseId,
@@ -120,7 +123,7 @@ public record AnalyzedCapture(
             this(leaseId, acquireAttemptId, mysqlConnectionId, mysqlSessionStatus,
                     acquiredRequestId, acquiredTransactionId, routeTemplate, leaseStatus,
                     hasOverlappingEvents, osivExtended, hasLockWait,
-                    startOffsetNanos, endOffsetNanos, durationNanos, null);
+                    startOffsetNanos, endOffsetNanos, durationNanos, null, false);
         }
     }
 
@@ -165,7 +168,9 @@ public record AnalyzedCapture(
             int maxPerLeaseRepeat,
             int nPlusOneSuspectedLeases,
             List<String> affectedRoutes,
-            List<Long> sampleLeaseIds
+            List<Long> sampleLeaseIds,
+            int maxPerRequestRepeat,
+            int nPlusOneSuspectedRequests
     ) {}
 
     public record LockPollSampleRecord(
@@ -212,7 +217,8 @@ public record AnalyzedCapture(
             double avgLeasesPerRequest,
             double p95AcquireWaitMs,
             double p95LeaseDurationMs,
-            double avgSqlPerLease
+            double avgSqlPerLease,
+            double avgSqlPerRequest
     ) {}
 
     public record CaptureOverview(
@@ -236,6 +242,27 @@ public record AnalyzedCapture(
             long nPlusOneSuspectedLeases,
             long osivExtendedLeases,
             List<AttributionBreakdown> attributionBreakdown,
-            List<RouteSummary> topRoutes
+            List<RouteSummary> topRoutes,
+            long nPlusOneSuspectedRequests,
+            long postTxIdleHoldLeases,
+            long repeatedAcquireRequests,
+            long concurrentLeaseRequests,
+            long externalIoInTxCalls,
+            List<ConnectionWarning> connectionWarnings
+    ) {}
+
+    /**
+     * One risky pool usage pattern of one route. {@code maxPerRequest} is the worst request: leases borrowed,
+     * leases held at once, or remote calls. The call fields are only set for remote calls inside a transaction.
+     */
+    public record ConnectionWarning(
+            String type,
+            String route,
+            long requestCount,
+            int maxPerRequest,
+            Long sampleLeaseId,
+            String target,
+            long callCount,
+            double totalCallMs
     ) {}
 }

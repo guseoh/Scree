@@ -2,6 +2,7 @@ package io.github.guseoh.scree.server.store;
 
 import io.github.guseoh.scree.analyzer.CaptureAnalyzer;
 import io.github.guseoh.scree.analyzer.CompareEngine;
+import io.github.guseoh.scree.analyzer.ConnectionUsageAnalyzer;
 import io.github.guseoh.scree.analyzer.LockCorrelationEngine;
 import io.github.guseoh.scree.analyzer.LockCorrelationEngine.LockContentionView;
 import io.github.guseoh.scree.analyzer.PerfettoExporter;
@@ -154,11 +155,14 @@ final class SqliteQueryDao {
         CaptureSummaryView run;
         boolean writerFailed;
         boolean drainTimedOut;
+        long observationFailures;
+        long sqlAnalysisFailures;
         try (PreparedStatement ps = conn.prepareStatement("""
                 SELECT capture_id, label, tags_json, schema_version, utc_anchor, duration_nanos,
                        status, completeness, observed_events, written_events, dropped_events,
                        open_leases, sql_fingerprint_mode, pool_name, max_pool_size,
-                       events_path, created_at, updated_at, writer_failed, drain_timed_out
+                       events_path, created_at, updated_at, writer_failed, drain_timed_out,
+                       observation_failures, sql_analysis_failures
                 FROM capture_runs WHERE capture_id = ?
                 """)) {
             ps.setString(1, captureId);
@@ -169,6 +173,8 @@ final class SqliteQueryDao {
                 run = readSummary(rs);
                 writerFailed = rs.getInt("writer_failed") != 0;
                 drainTimedOut = rs.getInt("drain_timed_out") != 0;
+                observationFailures = rs.getLong("observation_failures");
+                sqlAnalysisFailures = rs.getLong("sql_analysis_failures");
             }
         }
 
@@ -188,6 +194,12 @@ final class SqliteQueryDao {
         if (drainTimedOut) {
             warnings.add("DRAIN_TIMED_OUT");
         }
+        if (observationFailures > 0) {
+            warnings.add("OBSERVATION_FAILED:" + observationFailures);
+        }
+        if (sqlAnalysisFailures > 0) {
+            warnings.add("SQL_ANALYSIS_FAILED:" + sqlAnalysisFailures);
+        }
 
         long totalRequests = scalarLong(conn, "SELECT COUNT(*) FROM http_requests WHERE capture_id = ?", captureId);
         long totalAcquires = scalarLong(conn, "SELECT COUNT(*) FROM acquire_attempts WHERE capture_id = ?", captureId);
@@ -205,6 +217,19 @@ final class SqliteQueryDao {
                   HAVING c >= ?
                 )
                 """, captureId, CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
+
+        // A request may borrow many short leases, so repeats are also counted across all leases of one request.
+        long nPlusOneRequests = scalarLong(conn, """
+                SELECT COUNT(DISTINCT req_id) FROM (
+                  SELECT COALESCE(jo.request_id, cl.acquired_request_id) AS req_id, jo.sql_fingerprint, COUNT(*) AS c
+                  FROM jdbc_operations jo
+                  LEFT JOIN connection_leases cl ON cl.capture_id = jo.capture_id AND cl.lease_id = jo.lease_id
+                  WHERE jo.capture_id = ? AND jo.category = 'JDBC_EXECUTE' AND jo.sql_fingerprint IS NOT NULL
+                  GROUP BY req_id, jo.sql_fingerprint
+                  HAVING req_id IS NOT NULL AND c >= ?
+                )
+                """, captureId, CaptureAnalyzer.DEFAULT_N_PLUS_ONE_THRESHOLD);
+        long postTxIdleLeases = scalarLong(conn, "SELECT COUNT(*) FROM connection_leases WHERE capture_id = ? AND post_tx_idle_hold = 1", captureId);
 
         List<Double> acquireWaitsMs = new ArrayList<>();
         Map<Long, Long> acquireWaitByLease = new HashMap<>();
@@ -334,9 +359,12 @@ final class SqliteQueryDao {
                     reqCount == 0 ? 0.0 : round2((double) leaseCnt / reqCount),
                     CaptureAnalyzer.percentiles(routeAcquireMs.getOrDefault(key, List.of())).p95(),
                     CaptureAnalyzer.percentiles(routeLeaseMs.getOrDefault(key, List.of())).p95(),
-                    leaseCnt == 0 ? 0.0 : round2((double) sqlCnt / leaseCnt)));
+                    leaseCnt == 0 ? 0.0 : round2((double) sqlCnt / leaseCnt),
+                    reqCount == 0 ? 0.0 : round2((double) sqlCnt / reqCount)));
         }
         routes.sort(Comparator.comparingDouble(RouteSummary::p95LeaseDurationMs).reversed());
+
+        ConnectionUsageAnalyzer.Result usage = findConnectionUsage(conn, captureId);
 
         return Optional.of(new CaptureOverview(
                 run.captureId(), run.label(), run.status(), run.completeness(), List.copyOf(warnings),
@@ -345,7 +373,50 @@ final class SqliteQueryDao {
                 CaptureAnalyzer.percentiles(acquireWaitsMs),
                 CaptureAnalyzer.percentiles(leaseDurationsMs),
                 lockObservations, nPlusOneLeases, osivLeases,
-                List.copyOf(breakdowns), List.copyOf(routes)));
+                List.copyOf(breakdowns), List.copyOf(routes),
+                nPlusOneRequests, postTxIdleLeases,
+                usage.repeatedAcquireRequests(), usage.concurrentLeaseRequests(), usage.externalIoInTxCalls(),
+                usage.warnings()));
+    }
+
+    private static ConnectionUsageAnalyzer.Result findConnectionUsage(Connection conn, String captureId)
+            throws SQLException {
+        List<ConnectionUsageAnalyzer.LeaseUse> leases = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT cl.lease_id, cl.acquired_request_id, cl.route_template, a.pool_name,
+                       cl.start_offset_nanos, cl.end_offset_nanos
+                FROM connection_leases cl
+                LEFT JOIN acquire_attempts a ON a.capture_id = cl.capture_id AND a.acquire_attempt_id = cl.acquire_attempt_id
+                WHERE cl.capture_id = ? AND cl.acquired_request_id IS NOT NULL
+                ORDER BY cl.start_offset_nanos
+                """)) {
+            ps.setString(1, captureId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    leases.add(new ConnectionUsageAnalyzer.LeaseUse(rs.getLong(1), readNullableLong(rs, 2),
+                            rs.getString(3), rs.getString(4), rs.getLong(5), rs.getLong(6)));
+                }
+            }
+        }
+        List<ConnectionUsageAnalyzer.ExternalCall> calls = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("""
+                SELECT jo.event_id, jo.lease_id, jo.request_id, jo.transaction_id, cl.route_template,
+                       jo.sql_template, jo.duration_nanos
+                FROM jdbc_operations jo
+                LEFT JOIN connection_leases cl ON cl.capture_id = jo.capture_id AND cl.lease_id = jo.lease_id
+                WHERE jo.capture_id = ? AND jo.category = 'EXTERNAL_IO'
+                ORDER BY jo.event_id, jo.lease_id
+                """)) {
+            ps.setString(1, captureId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    calls.add(new ConnectionUsageAnalyzer.ExternalCall(rs.getLong(1), rs.getLong(2),
+                            readNullableLong(rs, 3), readNullableLong(rs, 4), rs.getString(5), rs.getString(6),
+                            rs.getLong(7)));
+                }
+            }
+        }
+        return ConnectionUsageAnalyzer.analyze(leases, calls);
     }
 
     Optional<TimelineView> findTimeline(String captureId, Long fromNanos, Long toNanos,
@@ -395,7 +466,7 @@ final class SqliteQueryDao {
                            cl.acquired_request_id, cl.acquired_transaction_id, cl.lease_status,
                            cl.osiv_extended, cl.has_lock_wait, cl.start_offset_nanos, cl.end_offset_nanos,
                            COALESCE(a.start_offset_nanos, cl.start_offset_nanos) AS acquire_start_nanos,
-                           t.end_offset_nanos AS tx_end_nanos, a.pool_name
+                           t.end_offset_nanos AS tx_end_nanos, a.pool_name, cl.post_tx_idle_hold
                     FROM connection_leases cl
                     LEFT JOIN acquire_attempts a ON a.capture_id = cl.capture_id AND a.acquire_attempt_id = cl.acquire_attempt_id
                     LEFT JOIN transactions t ON t.capture_id = cl.capture_id AND t.transaction_id = cl.acquired_transaction_id
@@ -409,7 +480,7 @@ final class SqliteQueryDao {
             }
             if (onlyContended) {
                 sql.append("""
-                         AND (cl.has_lock_wait = 1 OR cl.osiv_extended = 1
+                         AND (cl.has_lock_wait = 1 OR cl.osiv_extended = 1 OR cl.post_tx_idle_hold = 1
                               OR EXISTS (SELECT 1 FROM lock_wait_edges e
                                          WHERE e.capture_id = cl.capture_id AND e.blocker_lease_id = cl.lease_id))
                         """);
@@ -418,7 +489,7 @@ final class SqliteQueryDao {
 
             record RawLease(long leaseId, long acquireAttemptId, long connId, String route, String poolName,
                             Long reqId, Long txId, Long txEnd, String status, boolean osiv, boolean lock,
-                            long start, long end, long acquireStart) {}
+                            long start, long end, long acquireStart, boolean postTxIdle) {}
             List<RawLease> fetched = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
                 int idx = 1;
@@ -441,7 +512,7 @@ final class SqliteQueryDao {
                                 rs.getString(4), rs.getString(14), readNullableLong(rs, 5), readNullableLong(rs, 6),
                                 readNullableLong(rs, 13), rs.getString(7),
                                 rs.getInt(8) != 0, rs.getInt(9) != 0,
-                                rs.getLong(10), rs.getLong(11), rs.getLong(12)));
+                                rs.getLong(10), rs.getLong(11), rs.getLong(12), rs.getInt(15) != 0));
                     }
                 }
             }
@@ -485,7 +556,7 @@ final class SqliteQueryDao {
                 TimelineLeaseView view = new TimelineLeaseView(
                         r.leaseId(), r.acquireAttemptId(), r.acquireStart(), r.start(), r.end(),
                         r.route(), r.poolName(), r.reqId(), r.txId(), r.txEnd(), r.status(), r.osiv(), r.lock(),
-                        List.copyOf(slicesByLease.getOrDefault(r.leaseId(), List.of())));
+                        List.copyOf(slicesByLease.getOrDefault(r.leaseId(), List.of())), r.postTxIdle());
                 rawByConn.computeIfAbsent(r.connId(), ignored -> new ArrayList<>()).add(view);
             }
 
@@ -552,7 +623,7 @@ final class SqliteQueryDao {
                            cl.acquired_request_id, cl.acquired_transaction_id, cl.route_template, cl.lease_status,
                            cl.has_overlapping_events, cl.osiv_extended, cl.has_lock_wait,
                            cl.start_offset_nanos, cl.end_offset_nanos, cl.duration_nanos,
-                           COALESCE(a.wait_duration_nanos, 0), cl.call_site
+                           COALESCE(a.wait_duration_nanos, 0), cl.call_site, cl.post_tx_idle_hold
                     FROM connection_leases cl
                     LEFT JOIN acquire_attempts a ON a.capture_id = cl.capture_id AND a.acquire_attempt_id = cl.acquire_attempt_id
                     WHERE cl.capture_id = ? AND cl.lease_id = ?
@@ -585,10 +656,14 @@ final class SqliteQueryDao {
                     }
                     List<JdbcOperationRecord> ops = new ArrayList<>();
                     try (PreparedStatement opsPs = conn.prepareStatement("""
-                            SELECT event_id, lease_id, request_id, transaction_id, sql_fingerprint, sql_template,
-                                   sql_kind, category, jdbc_method, rollback_scope, outcome, error_class,
-                                   sql_state, vendor_code, start_offset_nanos, end_offset_nanos, duration_nanos
-                            FROM jdbc_operations WHERE capture_id = ? AND lease_id = ? ORDER BY start_offset_nanos ASC
+                            SELECT jo.event_id, jo.lease_id, jo.request_id, jo.transaction_id, jo.sql_fingerprint,
+                                   COALESCE(sf.sql_template, jo.sql_template),
+                                   jo.sql_kind, jo.category, jo.jdbc_method, jo.rollback_scope, jo.outcome, jo.error_class,
+                                   jo.sql_state, jo.vendor_code, jo.start_offset_nanos, jo.end_offset_nanos, jo.duration_nanos
+                            FROM jdbc_operations jo
+                            LEFT JOIN sql_fingerprints sf
+                              ON sf.capture_id = jo.capture_id AND sf.sql_fingerprint = jo.sql_fingerprint
+                            WHERE jo.capture_id = ? AND jo.lease_id = ? ORDER BY jo.start_offset_nanos ASC
                             """)) {
                         opsPs.setString(1, captureId);
                         opsPs.setLong(2, leaseId);
@@ -646,7 +721,7 @@ final class SqliteQueryDao {
                             rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
                             rs.getLong(15), rs.getLong(12), rs.getLong(13), rs.getLong(14),
                             rs.getString(16),
-                            slices, ops, edges));
+                            slices, ops, edges, rs.getInt(17) != 0));
                 }
             }
         });
@@ -664,12 +739,15 @@ final class SqliteQueryDao {
                         round2(r.avgDurationNanos() / NANOS_PER_MS),
                         round2(r.p95DurationNanos() / NANOS_PER_MS),
                         r.maxPerLeaseRepeat(), r.nPlusOneSuspectedLeases(),
-                        r.affectedRoutes(), r.sampleLeaseIds()));
+                        r.affectedRoutes(), r.sampleLeaseIds(),
+                        r.maxPerRequestRepeat(), r.nPlusOneSuspectedRequests()));
             }
             Comparator<SqlHotspotView> cmp = switch (sortBy == null ? "totalTime" : sortBy) {
                 case "count" -> Comparator.comparingLong(SqlHotspotView::executionCount).reversed();
                 case "p95" -> Comparator.comparingDouble(SqlHotspotView::p95DurationMs).reversed();
-                case "nPlusOne" -> Comparator.comparingInt(SqlHotspotView::nPlusOneSuspectedLeases).reversed();
+                case "nPlusOne" -> Comparator.comparingInt((SqlHotspotView v) ->
+                        Math.max(v.nPlusOneSuspectedLeases(), v.nPlusOneSuspectedRequests()))
+                        .thenComparingInt(SqlHotspotView::maxPerRequestRepeat).reversed();
                 default -> Comparator.comparingDouble(SqlHotspotView::totalDurationMs).reversed();
             };
             views.sort(cmp);
@@ -761,7 +839,7 @@ final class SqliteQueryDao {
                     SELECT lease_id, acquire_attempt_id, mysql_connection_id, mysql_session_status,
                            acquired_request_id, acquired_transaction_id, route_template, lease_status,
                            has_overlapping_events, osiv_extended, has_lock_wait,
-                           start_offset_nanos, end_offset_nanos, duration_nanos, call_site
+                           start_offset_nanos, end_offset_nanos, duration_nanos, call_site, post_tx_idle_hold
                     FROM connection_leases
                     WHERE capture_id = ?
                     ORDER BY start_offset_nanos ASC, lease_id ASC
@@ -773,7 +851,7 @@ final class SqliteQueryDao {
                                 rs.getLong(1), rs.getLong(2), readNullableLong(rs, 3), rs.getString(4),
                                 readNullableLong(rs, 5), readNullableLong(rs, 6), rs.getString(7), rs.getString(8),
                                 rs.getInt(9) != 0, rs.getInt(10) != 0, rs.getInt(11) != 0,
-                                rs.getLong(12), rs.getLong(13), rs.getLong(14), rs.getString(15)));
+                                rs.getLong(12), rs.getLong(13), rs.getLong(14), rs.getString(15), rs.getInt(16) != 0));
                     }
                 }
             }
@@ -814,7 +892,7 @@ final class SqliteQueryDao {
                             rs.getString(1), rs.getString(2), rs.getString(3),
                             count, total, count == 0 ? 0.0 : (double) total / count,
                             rs.getLong(6), rs.getInt(7), rs.getInt(8),
-                            List.of(), List.of()));
+                            List.of(), List.of(), 0, 0));
                 }
             }
         }
@@ -823,12 +901,15 @@ final class SqliteQueryDao {
         }
         Map<String, Set<String>> routesByFp = new HashMap<>();
         Map<String, Map<Long, Integer>> repeatByFp = new HashMap<>();
+        Map<String, Map<Long, Integer>> requestRepeatByFp = new HashMap<>();
+        Map<String, Map<Long, Set<Long>>> requestLeasesByFp = new HashMap<>();
         try (PreparedStatement ps = conn.prepareStatement("""
-                SELECT jo.sql_fingerprint, jo.lease_id, cl.route_template, COUNT(*)
+                SELECT jo.sql_fingerprint, jo.lease_id, cl.route_template, COUNT(*),
+                       COALESCE(jo.request_id, cl.acquired_request_id) AS req_id
                 FROM jdbc_operations jo
                 LEFT JOIN connection_leases cl ON cl.capture_id = jo.capture_id AND cl.lease_id = jo.lease_id
                 WHERE jo.capture_id = ? AND jo.category = 'JDBC_EXECUTE' AND jo.sql_fingerprint IS NOT NULL
-                GROUP BY jo.sql_fingerprint, jo.lease_id, cl.route_template
+                GROUP BY jo.sql_fingerprint, jo.lease_id, cl.route_template, req_id
                 """)) {
             ps.setString(1, captureId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -841,6 +922,13 @@ final class SqliteQueryDao {
                         routesByFp.computeIfAbsent(fp, ignored -> new LinkedHashSet<>()).add(route);
                     }
                     repeatByFp.computeIfAbsent(fp, ignored -> new LinkedHashMap<>()).merge(leaseId, cnt, Integer::sum);
+                    Long requestId = readNullableLong(rs, 5);
+                    if (requestId != null) {
+                        requestRepeatByFp.computeIfAbsent(fp, ignored -> new LinkedHashMap<>())
+                                .merge(requestId, cnt, Integer::sum);
+                        requestLeasesByFp.computeIfAbsent(fp, ignored -> new HashMap<>())
+                                .computeIfAbsent(requestId, ignored -> new LinkedHashSet<>()).add(leaseId);
+                    }
                 }
             }
         }
@@ -861,6 +949,20 @@ final class SqliteQueryDao {
                     }
                 }
             }
+            int maxRequestRepeat = 0;
+            int suspectedRequests = 0;
+            Set<Long> requestSamples = new LinkedHashSet<>();
+            for (Map.Entry<Long, Integer> entry
+                    : requestRepeatByFp.getOrDefault(r.sqlFingerprint(), Map.of()).entrySet()) {
+                maxRequestRepeat = Math.max(maxRequestRepeat, entry.getValue());
+                if (entry.getValue() >= threshold) {
+                    suspectedRequests++;
+                    requestSamples.addAll(requestLeasesByFp.get(r.sqlFingerprint()).get(entry.getKey()));
+                }
+            }
+            if (samples.isEmpty()) {
+                requestSamples.stream().limit(10).forEach(samples::add);
+            }
             if (samples.isEmpty()) {
                 for (Long lid : perLease.keySet()) {
                     samples.add(lid);
@@ -875,7 +977,7 @@ final class SqliteQueryDao {
                     Math.max(maxRepeat, r.maxPerLeaseRepeat()),
                     suspected,
                     List.copyOf(routesByFp.getOrDefault(r.sqlFingerprint(), Set.of())),
-                    List.copyOf(samples)));
+                    List.copyOf(samples), maxRequestRepeat, suspectedRequests));
         }
         return enriched;
     }

@@ -7,9 +7,35 @@ import java.sql.Statement;
 
 /** SQLite WAL schema DDL and composite indexes for Scree capture storage. */
 final class SqliteSchema {
+    /** One external call can overlap several leases, so the lease is part of the key. */
+    private static final String JDBC_OPERATIONS_DDL = """
+            CREATE TABLE IF NOT EXISTS jdbc_operations (
+              capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
+              event_id           INTEGER NOT NULL,
+              lease_id           INTEGER NOT NULL,
+              request_id         INTEGER,
+              transaction_id     INTEGER,
+              sql_fingerprint    TEXT,
+              sql_template       TEXT,
+              sql_kind           TEXT,
+              category           TEXT NOT NULL,
+              jdbc_method        TEXT NOT NULL,
+              rollback_scope     TEXT,
+              outcome            TEXT NOT NULL,
+              error_class        TEXT,
+              sql_state          TEXT,
+              vendor_code        INTEGER,
+              start_offset_nanos INTEGER NOT NULL,
+              end_offset_nanos   INTEGER NOT NULL,
+              duration_nanos     INTEGER NOT NULL,
+              PRIMARY KEY (capture_id, event_id, lease_id)
+            )
+            """;
+
     private SqliteSchema() {}
 
     static void createSchemaAndIndexes(Connection conn) throws SQLException {
+        addLeaseToJdbcOperationsKey(conn);
         String[] ddl = {
                 """
                 CREATE TABLE IF NOT EXISTS capture_runs (
@@ -34,7 +60,9 @@ final class SqliteSchema {
                   mysql_server_version  TEXT,
                   events_path           TEXT NOT NULL,
                   created_at            TEXT NOT NULL,
-                  updated_at            TEXT NOT NULL
+                  updated_at            TEXT NOT NULL,
+                  observation_failures  INTEGER NOT NULL DEFAULT 0,
+                  sql_analysis_failures INTEGER NOT NULL DEFAULT 0
                 )
                 """,
                 """
@@ -121,6 +149,7 @@ final class SqliteSchema {
                   end_offset_nanos        INTEGER NOT NULL,
                   duration_nanos          INTEGER NOT NULL,
                   call_site               TEXT,
+                  post_tx_idle_hold       INTEGER NOT NULL DEFAULT 0,
                   PRIMARY KEY (capture_id, lease_id)
                 )
                 """,
@@ -138,29 +167,7 @@ final class SqliteSchema {
                   PRIMARY KEY (capture_id, sql_fingerprint)
                 )
                 """,
-                """
-                CREATE TABLE IF NOT EXISTS jdbc_operations (
-                  capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
-                  event_id           INTEGER NOT NULL,
-                  lease_id           INTEGER NOT NULL,
-                  request_id         INTEGER,
-                  transaction_id     INTEGER,
-                  sql_fingerprint    TEXT,
-                  sql_template       TEXT,
-                  sql_kind           TEXT,
-                  category           TEXT NOT NULL,
-                  jdbc_method        TEXT NOT NULL,
-                  rollback_scope     TEXT,
-                  outcome            TEXT NOT NULL,
-                  error_class        TEXT,
-                  sql_state          TEXT,
-                  vendor_code        INTEGER,
-                  start_offset_nanos INTEGER NOT NULL,
-                  end_offset_nanos   INTEGER NOT NULL,
-                  duration_nanos     INTEGER NOT NULL,
-                  PRIMARY KEY (capture_id, event_id)
-                )
-                """,
+                JDBC_OPERATIONS_DDL,
                 """
                 CREATE TABLE IF NOT EXISTS lease_time_slices (
                   capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
@@ -227,7 +234,45 @@ final class SqliteSchema {
                 stmt.execute(sql);
             }
         }
+        ensureColumnExists(conn, "capture_runs", "observation_failures", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumnExists(conn, "capture_runs", "sql_analysis_failures", "INTEGER NOT NULL DEFAULT 0");
         ensureColumnExists(conn, "connection_leases", "call_site", "TEXT");
+        ensureColumnExists(conn, "connection_leases", "post_tx_idle_hold", "INTEGER NOT NULL DEFAULT 0");
+    }
+
+    /** Rebuilds a table created before the lease joined its key, keeping every row. Runs before the indexes exist again. */
+    private static void addLeaseToJdbcOperationsKey(Connection conn) throws SQLException {
+        try (Statement stmt = conn.createStatement()) {
+            try (ResultSet rs = stmt.executeQuery("""
+                    SELECT COUNT(*), COALESCE(SUM(name = 'lease_id' AND pk > 0), 0)
+                    FROM pragma_table_info('jdbc_operations')
+                    """)) {
+                rs.next();
+                if (rs.getInt(1) == 0 || rs.getInt(2) > 0) {
+                    return;
+                }
+            }
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                stmt.execute("ALTER TABLE jdbc_operations RENAME TO jdbc_operations_old_key");
+                stmt.execute(JDBC_OPERATIONS_DDL);
+                stmt.execute("""
+                        INSERT INTO jdbc_operations
+                        SELECT capture_id, event_id, lease_id, request_id, transaction_id, sql_fingerprint, sql_template,
+                               sql_kind, category, jdbc_method, rollback_scope, outcome, error_class, sql_state,
+                               vendor_code, start_offset_nanos, end_offset_nanos, duration_nanos
+                        FROM jdbc_operations_old_key
+                        """);
+                stmt.execute("DROP TABLE jdbc_operations_old_key");
+                conn.commit();
+            } catch (SQLException | RuntimeException failure) {
+                conn.rollback();
+                throw failure;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        }
     }
 
     static void ensureColumnExists(Connection conn, String table, String column, String columnDef) throws SQLException {

@@ -101,6 +101,7 @@ export function groupLeasesIntoLanes(leases: LiveLeaseItem[]): TimelineLane[] {
       txEndOffsetNanos: item.txEndOffsetNanos,
       leaseStatus: 'CLOSED',
       osivExtended: item.osivExtended,
+      postTxIdleHold: item.postTxIdleHold,
       hasLockWait: item.hasLockWait,
       slices: item.slices,
     });

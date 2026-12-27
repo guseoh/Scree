@@ -4,6 +4,7 @@ import io.github.guseoh.scree.analyzer.LockCorrelationEngine.LockContentionView;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.AttributionBreakdown;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.ConnectionWarning;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.RouteSummary;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.SqlHotspotRecord;
 import io.github.guseoh.scree.analyzer.model.CompareReport;
@@ -36,7 +37,10 @@ public final class MarkdownReportExporter {
             double totalDurationMs,
             double p95DurationMs,
             int maxPerLeaseRepeat,
-            int nPlusOneSuspectedLeases
+            int nPlusOneSuspectedLeases,
+            String sqlFingerprint,
+            int maxPerRequestRepeat,
+            int nPlusOneSuspectedRequests
     ) {}
 
     public static String exportCapture(AnalyzedCapture analyzed) {
@@ -86,7 +90,29 @@ public final class MarkdownReportExporter {
                 .append(fmtMs(o.leaseDurationMs().p99())).append(" |\n");
         sb.append("| Lock Wait Observations | ").append(o.lockWaitObservations()).append(" |\n");
         sb.append("| N+1 Suspected Leases | ").append(o.nPlusOneSuspectedLeases()).append(" |\n");
-        sb.append("| OSIV Extended Leases | ").append(o.osivExtendedLeases()).append(" |\n");
+        sb.append("| N+1 Suspected Requests | ").append(o.nPlusOneSuspectedRequests()).append(" |\n");
+        sb.append("| OSIV Extended Leases (SQL after TX) | ").append(o.osivExtendedLeases()).append(" |\n");
+        sb.append("| Post-TX Idle Holds (no SQL) | ").append(o.postTxIdleHoldLeases()).append(" |\n");
+        sb.append("| Requests Holding Several Connections | ").append(o.concurrentLeaseRequests()).append(" |\n");
+        sb.append("| External Calls inside a TX | ").append(o.externalIoInTxCalls()).append(" |\n");
+        sb.append("| Requests Borrowing Repeatedly (>= ")
+                .append(ConnectionUsageAnalyzer.REPEATED_ACQUIRE_THRESHOLD).append(") | ")
+                .append(o.repeatedAcquireRequests()).append(" |\n");
+
+        if (!o.connectionWarnings().isEmpty()) {
+            sb.append("\n## Connection Usage Warnings\n\n");
+            sb.append("| Pattern | Route | Requests | Max/Req | Remote Calls | Sample Lease |\n");
+            sb.append("| --- | --- | ---: | ---: | --- | ---: |\n");
+            for (ConnectionWarning w : o.connectionWarnings()) {
+                sb.append("| `").append(w.type()).append("` | `")
+                        .append(w.route() == null ? "—" : escapeMd(w.route())).append("` | ")
+                        .append(w.requestCount()).append(" | ")
+                        .append(w.maxPerRequest()).append(" | ")
+                        .append(w.target() == null ? "—" : "`" + escapeMd(w.target()) + "` x" + w.callCount()
+                                + ", " + fmtMs(w.totalCallMs())).append(" | ")
+                        .append(w.sampleLeaseId() == null ? "—" : "#" + w.sampleLeaseId()).append(" |\n");
+            }
+        }
 
         sb.append("\n## Exclusive Lease Time Attribution (100%)\n\n");
         sb.append("| Category | Total Time | Share |\n");
@@ -132,8 +158,8 @@ public final class MarkdownReportExporter {
 
         if (!o.topRoutes().isEmpty()) {
             sb.append("\n## Top Routes\n\n");
-            sb.append("| Route | Requests | Leases/Req | P95 Wait | P95 Hold | SQL/Lease |\n");
-            sb.append("| --- | ---: | ---: | ---: | ---: | ---: |\n");
+            sb.append("| Route | Requests | Leases/Req | P95 Wait | P95 Hold | SQL/Lease | SQL/Req |\n");
+            sb.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
             int count = Math.min(MAX_ROUTE_ROWS, o.topRoutes().size());
             for (int i = 0; i < count; i++) {
                 RouteSummary r = o.topRoutes().get(i);
@@ -142,24 +168,28 @@ public final class MarkdownReportExporter {
                         .append(fmtNum(r.avgLeasesPerRequest())).append(" | ")
                         .append(fmtMs(r.p95AcquireWaitMs())).append(" | ")
                         .append(fmtMs(r.p95LeaseDurationMs())).append(" | ")
-                        .append(fmtNum(r.avgSqlPerLease())).append(" |\n");
+                        .append(fmtNum(r.avgSqlPerLease())).append(" | ")
+                        .append(fmtNum(r.avgSqlPerRequest())).append(" |\n");
             }
         }
 
         if (sqlRows != null && !sqlRows.isEmpty()) {
             sb.append("\n## Top SQL Hotspots\n\n");
-            sb.append("| Kind | SQL Template | Count | Total | P95 | Max/Lease | N+1 Leases |\n");
-            sb.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n");
+            sb.append("| Kind | Fingerprint | SQL Template | Count | Total | P95 | Max/Lease | Max/Req | N+1 Leases | N+1 Reqs |\n");
+            sb.append("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
             int count = Math.min(MAX_SQL_ROWS, sqlRows.size());
             for (int i = 0; i < count; i++) {
                 SqlSummaryRow s = sqlRows.get(i);
                 sb.append("| `").append(escapeMd(s.sqlKind())).append("` | `")
+                        .append(shortFingerprint(s.sqlFingerprint())).append("` | `")
                         .append(escapeMd(truncate(s.sqlTemplateOrFingerprint(), 90))).append("` | ")
                         .append(s.executionCount()).append(" | ")
                         .append(fmtMs(s.totalDurationMs())).append(" | ")
                         .append(fmtMs(s.p95DurationMs())).append(" | ")
                         .append(s.maxPerLeaseRepeat()).append(" | ")
-                        .append(s.nPlusOneSuspectedLeases()).append(" |\n");
+                        .append(s.maxPerRequestRepeat()).append(" | ")
+                        .append(s.nPlusOneSuspectedLeases()).append(" | ")
+                        .append(s.nPlusOneSuspectedRequests()).append(" |\n");
             }
         }
 
@@ -182,7 +212,12 @@ public final class MarkdownReportExporter {
         appendCountRow(sb, "Failed Acquires", r.kpiDiff().failedAcquireAttempts());
         appendCountRow(sb, "Lock Wait Observations", r.kpiDiff().lockWaitObservations());
         appendCountRow(sb, "N+1 Suspected Leases", r.kpiDiff().nPlusOneSuspectedLeases());
+        appendCountRow(sb, "N+1 Suspected Requests", r.kpiDiff().nPlusOneSuspectedRequests());
         appendCountRow(sb, "OSIV Extended Leases", r.kpiDiff().osivExtendedLeases());
+        appendCountRow(sb, "Post-TX Idle Holds", r.kpiDiff().postTxIdleHoldLeases());
+        appendCountRow(sb, "Requests Holding Several Connections", r.kpiDiff().concurrentLeaseRequests());
+        appendCountRow(sb, "External Calls inside a TX", r.kpiDiff().externalIoInTxCalls());
+        appendCountRow(sb, "Requests Borrowing Repeatedly", r.kpiDiff().repeatedAcquireRequests());
         appendCountRow(sb, "Total Leases", r.kpiDiff().totalLeases());
 
         if (!r.attributionDiff().isEmpty()) {
@@ -201,26 +236,28 @@ public final class MarkdownReportExporter {
 
         if (!r.routeDiffs().isEmpty()) {
             sb.append("\n## Route Diff\n\n");
-            sb.append("| Route | P95 Hold (Before -> After) | SQL/Lease (Before -> After) |\n");
-            sb.append("| --- | ---: | ---: |\n");
+            sb.append("| Route | P95 Hold (Before -> After) | SQL/Lease (Before -> After) | SQL/Req (Before -> After) |\n");
+            sb.append("| --- | ---: | ---: | ---: |\n");
             int count = Math.min(MAX_ROUTE_ROWS, r.routeDiffs().size());
             for (int i = 0; i < count; i++) {
                 RouteDiff rd = r.routeDiffs().get(i);
                 sb.append("| `").append(escapeMd(rd.routeKey())).append("` | ")
                         .append(fmtMs(rd.baseP95LeaseMs())).append(" -> ").append(fmtMs(rd.targetP95LeaseMs())).append(" | ")
-                        .append(fmtNum(rd.baseAvgSqlPerLease())).append(" -> ").append(fmtNum(rd.targetAvgSqlPerLease())).append(" |\n");
+                        .append(fmtNum(rd.baseAvgSqlPerLease())).append(" -> ").append(fmtNum(rd.targetAvgSqlPerLease())).append(" | ")
+                        .append(fmtNum(rd.baseAvgSqlPerRequest())).append(" -> ").append(fmtNum(rd.targetAvgSqlPerRequest())).append(" |\n");
             }
         }
 
         if (!r.sqlDiffs().isEmpty()) {
             sb.append("\n## SQL Fingerprint Diff\n\n");
-            sb.append("| Status | SQL Template | Count | Total Time |\n");
-            sb.append("| --- | --- | ---: | ---: |\n");
+            sb.append("| Status | Fingerprint | SQL Template | Count | Total Time |\n");
+            sb.append("| --- | --- | --- | ---: | ---: |\n");
             int count = Math.min(MAX_SQL_ROWS, r.sqlDiffs().size());
             for (int i = 0; i < count; i++) {
                 SqlDiff sd = r.sqlDiffs().get(i);
                 String sql = sd.sqlTemplate() != null ? sd.sqlTemplate() : sd.sqlFingerprint();
                 sb.append("| `").append(sd.status().name()).append("` | `")
+                        .append(shortFingerprint(sd.sqlFingerprint())).append("` | `")
                         .append(escapeMd(truncate(sql, 80))).append("` | ")
                         .append(sd.baseCount()).append(" -> ").append(sd.targetCount()).append(" | ")
                         .append(fmtMs(sd.baseTotalMs())).append(" -> ").append(fmtMs(sd.targetTotalMs())).append(" |\n");
@@ -248,7 +285,15 @@ public final class MarkdownReportExporter {
                 .append(" P99=").append(fmtMs(o.leaseDurationMs().p99())).append("\n");
         sb.append("  Contention   : locks=").append(o.lockWaitObservations())
                 .append(" nPlusOne=").append(o.nPlusOneSuspectedLeases())
-                .append(" osiv=").append(o.osivExtendedLeases()).append("\n");
+                .append(" nPlusOneRequests=").append(o.nPlusOneSuspectedRequests())
+                .append(" osiv=").append(o.osivExtendedLeases())
+                .append(" postTxIdle=").append(o.postTxIdleHoldLeases()).append("\n");
+        sb.append("  Pool Usage   : concurrentRequests=").append(o.concurrentLeaseRequests())
+                .append(" externalCallsInTx=").append(o.externalIoInTxCalls())
+                .append(" repeatedAcquireRequests=").append(o.repeatedAcquireRequests()).append("\n");
+        if (!o.warnings().isEmpty()) {
+            sb.append("  Warnings     : ").append(String.join(", ", o.warnings())).append("\n");
+        }
         sb.append("  Attribution  :");
         for (AttributionBreakdown b : o.attributionBreakdown()) {
             if (b.totalNanos() > 0) {
@@ -287,7 +332,10 @@ public final class MarkdownReportExporter {
                 r.totalDurationNanos() / NANOS_PER_MS,
                 r.p95DurationNanos() / NANOS_PER_MS,
                 r.maxPerLeaseRepeat(),
-                r.nPlusOneSuspectedLeases());
+                r.nPlusOneSuspectedLeases(),
+                r.sqlFingerprint(),
+                r.maxPerRequestRepeat(),
+                r.nPlusOneSuspectedRequests());
     }
 
     private static void appendMetricRow(StringBuilder sb, String name, MetricDelta d) {
@@ -319,6 +367,11 @@ public final class MarkdownReportExporter {
 
     private static String fmtNum(double val) {
         return String.format(Locale.ROOT, "%.2f", val);
+    }
+
+    /** Long queries share the same visible prefix in reports, so each row also names its fingerprint. */
+    private static String shortFingerprint(String fingerprint) {
+        return fingerprint == null ? "-" : fingerprint.substring(0, Math.min(8, fingerprint.length()));
     }
 
     private static String truncate(String s, int max) {

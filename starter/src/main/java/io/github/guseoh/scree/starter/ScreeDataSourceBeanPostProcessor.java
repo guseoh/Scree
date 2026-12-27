@@ -1,6 +1,8 @@
 package io.github.guseoh.scree.starter;
 
 import io.github.guseoh.scree.capture.InstrumentedDataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.core.Ordered;
@@ -19,6 +21,7 @@ import java.util.Set;
  */
 public final class ScreeDataSourceBeanPostProcessor implements BeanPostProcessor, Ordered {
     public static final int ORDER = Ordered.LOWEST_PRECEDENCE - 10;
+    private static final Logger log = LoggerFactory.getLogger(ScreeDataSourceBeanPostProcessor.class);
 
     private final ScreeSessionHolder sessionHolder;
     private final ScreePoolRegistry poolRegistry;
@@ -38,8 +41,15 @@ public final class ScreeDataSourceBeanPostProcessor implements BeanPostProcessor
         if (!(bean instanceof DataSource dataSource)) {
             return bean;
         }
-        String discoveredPool = poolRegistry.inspectAndRegister(dataSource);
-        return wrapIfNeeded(dataSource, beanName, discoveredPool);
+        try {
+            String discoveredPool = poolRegistry.inspectAndRegister(dataSource);
+            return wrapIfNeeded(dataSource, beanName, discoveredPool);
+        } catch (RuntimeException | LinkageError failure) {
+            // The message may contain a JDBC URL, so only the type is logged.
+            log.warn("Scree cannot observe DataSource bean '{}' ({}). The application continues without it.",
+                    beanName, failure.getClass().getName());
+            return bean;
+        }
     }
 
     private DataSource wrapIfNeeded(DataSource dataSource, String beanName, String discoveredPool) {

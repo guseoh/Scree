@@ -33,7 +33,8 @@ public final class LiveModels {
             boolean hasLockWait,
             boolean osivExtended,
             Long txEndOffsetNanos,
-            List<TimelineSliceView> slices
+            List<TimelineSliceView> slices,
+            boolean postTxIdleHold
     ) {}
 
     public record LiveFailedAcquireItem(

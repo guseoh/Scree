@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowLeftRight, FileText, Sparkles } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useCaptures, useCompare } from '../api/queries';
 import { AttributionBar, ErrorBanner } from '../components/common/CommonBadges';
 import { formatCountDelta, formatDelta, formatMs } from '../components/common/format';
+import { ExpandableSql } from '../components/common/SqlText';
+import { diffLookalikeSql } from '../components/common/sqlDiff';
 import { useI18n } from '../i18n';
 import type { SqlDiffStatus } from '../types/scree';
 
@@ -75,6 +77,10 @@ export function ComparePage({
     setSearchParams(next, { replace: true });
   };
 
+  const sqlSegments = useMemo(
+    () => diffLookalikeSql((report?.sqlDiffs ?? []).map((s) => s.sqlTemplate)),
+    [report],
+  );
   const filteredSql =
     report?.sqlDiffs.filter((s) => sqlFilter === 'ALL' || s.status === sqlFilter) ?? [];
 
@@ -220,11 +226,46 @@ export function ComparePage({
                 delta={report.kpiDiff.nPlusOneSuspectedLeases.delta}
               />
               <KpiDeltaCard
+                label={t.deltaNPlusOneRequests}
+                baseVal={String(report.kpiDiff.nPlusOneSuspectedRequests.base)}
+                targetVal={String(report.kpiDiff.nPlusOneSuspectedRequests.target)}
+                deltaText={formatCountDelta(report.kpiDiff.nPlusOneSuspectedRequests.delta)}
+                delta={report.kpiDiff.nPlusOneSuspectedRequests.delta}
+              />
+              <KpiDeltaCard
                 label={t.deltaOsiv}
                 baseVal={String(report.kpiDiff.osivExtendedLeases.base)}
                 targetVal={String(report.kpiDiff.osivExtendedLeases.target)}
                 deltaText={formatCountDelta(report.kpiDiff.osivExtendedLeases.delta)}
                 delta={report.kpiDiff.osivExtendedLeases.delta}
+              />
+              <KpiDeltaCard
+                label={t.deltaPostTxIdle}
+                baseVal={String(report.kpiDiff.postTxIdleHoldLeases.base)}
+                targetVal={String(report.kpiDiff.postTxIdleHoldLeases.target)}
+                deltaText={formatCountDelta(report.kpiDiff.postTxIdleHoldLeases.delta)}
+                delta={report.kpiDiff.postTxIdleHoldLeases.delta}
+              />
+              <KpiDeltaCard
+                label={t.deltaConcurrentLeases}
+                baseVal={String(report.kpiDiff.concurrentLeaseRequests.base)}
+                targetVal={String(report.kpiDiff.concurrentLeaseRequests.target)}
+                deltaText={formatCountDelta(report.kpiDiff.concurrentLeaseRequests.delta)}
+                delta={report.kpiDiff.concurrentLeaseRequests.delta}
+              />
+              <KpiDeltaCard
+                label={t.deltaExternalIoInTx}
+                baseVal={String(report.kpiDiff.externalIoInTxCalls.base)}
+                targetVal={String(report.kpiDiff.externalIoInTxCalls.target)}
+                deltaText={formatCountDelta(report.kpiDiff.externalIoInTxCalls.delta)}
+                delta={report.kpiDiff.externalIoInTxCalls.delta}
+              />
+              <KpiDeltaCard
+                label={t.deltaRepeatedAcquire}
+                baseVal={String(report.kpiDiff.repeatedAcquireRequests.base)}
+                targetVal={String(report.kpiDiff.repeatedAcquireRequests.target)}
+                deltaText={formatCountDelta(report.kpiDiff.repeatedAcquireRequests.delta)}
+                delta={report.kpiDiff.repeatedAcquireRequests.delta}
               />
             </div>
 
@@ -263,6 +304,7 @@ export function ComparePage({
                       <tr>
                         <th>{t.colRoute}</th>
                         <th>{t.colP95LeaseDiff}</th>
+                        <th>{t.colAvgSqlReqDiff}</th>
                         <th>{t.colAvgSqlDiff}</th>
                       </tr>
                     </thead>
@@ -272,6 +314,9 @@ export function ComparePage({
                           <td className="mono">{r.routeKey}</td>
                           <td className="mono-num">
                             {formatMs(r.baseP95LeaseMs)} → {formatMs(r.targetP95LeaseMs)}
+                          </td>
+                          <td className="mono-num">
+                            {r.baseAvgSqlPerRequest.toFixed(1)} → {r.targetAvgSqlPerRequest.toFixed(1)}
                           </td>
                           <td className="mono-num">
                             {r.baseAvgSqlPerLease.toFixed(1)} → {r.targetAvgSqlPerLease.toFixed(1)}
@@ -330,7 +375,10 @@ export function ComparePage({
                               <span className={`badge ${badge}`}>{s.status}</span>
                             </td>
                             <td>
-                              <code className="sql-code">{s.sqlTemplate ?? s.sqlFingerprint}</code>
+                              <ExpandableSql
+                                sql={s.sqlTemplate ?? s.sqlFingerprint}
+                                segments={sqlSegments.get(s.sqlTemplate ?? '')}
+                              />
                             </td>
                             <td className="mono-num">
                               {s.baseCount} → {s.targetCount}
