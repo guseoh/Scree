@@ -1,6 +1,6 @@
 # 개발 상태
 
-**현재** Phase 0~6 전체 로드맵 + Hardening 1~4 + UI/UX 전면 개편 + 고도화 Track A~D 및 실서비스 README 개편 완료 (`main` 최신 커밋 기준 전 모듈 Linux/Windows CI 통과)
+**현재** Phase 0~6 전체 로드맵 + Hardening 1~4 + UI/UX 전면 개편 + 고도화 Track A~D 및 실서비스 README 개편 + 실서비스 결함 수정·측정 실패 격리·커넥션 사용 경고 완료 (`main` 최신 커밋 기준 전 모듈 Linux/Windows CI 통과)
 
 | Phase | 목표 | 개발 | 검증 | 해설 글 (`docs/guides/`) |
 | --- | --- | --- | --- | --- |
@@ -13,8 +13,8 @@
 | **Phase 6 · 실험 · 벤치마크 · 실전 적용** | 병목 실험, 자체 오버헤드 실측, PawCycle 부착 | VERIFIED | PASSED · 로컬 50건 + 벤치마크·실험 및 원격 CI(MySQL 8.4.9 통합 13건 포함) | [phase-06-experiments-and-benchmark.md](../guides/phase-06-experiments-and-benchmark.md) |
 | **Hardening 4 & UX 개편 (PR #14~#18)** | Apache-2.0 라이선스, 루프백 CSRF/보안 강화, SQLite Perfetto/스트리밍 finalize, 독립 CLI 배포판, 한국어 기본 + True Black 모노크롬 다크/라이트 UI + 1클릭 데모 | VERIFIED | PASSED · Linux(MySQL 8.4.9 통합 포함) · Windows CI 통과 | — |
 | **고도화 Track A~D (PR #19~#24)** | 외부 HTTP I/O·슬로우 Lease Call-Site·Root Blocker/데드락, CLI `analyze`/`compare`/`check` CI 게이트·Markdown·JSONL 임포트, PostgreSQL·멀티 DataSource, 타임라인 미니맵·단축키·100k 스케일 테스트·JMH 1.37 하네스, `stack-diagram` & 스크린샷 기반 README 개편 | VERIFIED | PASSED · UI Vitest 12건 + 100k 이벤트 스케일 + JMH 1.37 실측(`IDLE ~0.00 µs`) + Linux/Windows CI 통과 | — |
-| **실서비스 적용 결함 5건 + 경쟁 조사** | 대량 IN 요청 실패, 요청 단위 SQL·N+1, 커밋 후 유휴 분리, 긴 SQL 구분, SQL 시간 막대. [경쟁·후기 조사와 개선안](../research/2026-12-competitor-and-user-review.md) | IMPLEMENTED | PASSED(로컬) · 원격 CI `NOT_RUN` · 브랜치 `feat/connection-usage-warnings` | — |
-| **측정 실패 격리 + 커넥션 사용 경고 3종** | 측정 오류가 앱에 전달되지 않게 격리하고 횟수 표시, 반복 획득·동시 점유·트랜잭션 안 외부 호출 경고(UI·API·Markdown·Compare·CI) | IMPLEMENTED | PASSED(로컬) · 원격 CI `NOT_RUN` · 브랜치 `feat/connection-usage-warnings` | — |
+| **실서비스 적용 결함 5건 + 경쟁 조사** | 대량 IN 요청 실패, 요청 단위 SQL·N+1, 커밋 후 유휴 분리, 긴 SQL 구분, SQL 시간 막대. [경쟁·후기 조사와 개선안](../research/2026-12-competitor-and-user-review.md) | VERIFIED | PASSED · 로컬 79건 및 원격 CI(MySQL 8.4 통합 포함) · [PR #26](https://github.com/guseoh/Scree/pull/26) | — |
+| **측정 실패 격리 + 커넥션 사용 경고 3종** | 측정 오류가 앱에 전달되지 않게 격리하고 횟수 표시, 반복 획득·동시 점유·트랜잭션 안 외부 호출 경고(UI·API·Markdown·Compare·CI) | VERIFIED | PASSED · 로컬 79건 및 원격 CI(MySQL 8.4 통합 포함) · [PR #26](https://github.com/guseoh/Scree/pull/26) | — |
 
 개발 상태는 `TODO`, `IN_PROGRESS`, `IMPLEMENTED`, `VERIFIED`, `BLOCKED`를 사용한다. 검증 항목은 `NOT_RUN`, `PASSED`, `FAILED`, `BLOCKED`를 사용한다.
 
@@ -61,7 +61,8 @@
 | 외부 호출 저장 결함 | PASSED | Lease 2개를 쥔 채 외부 호출을 하면 `jdbc_operations` 기본 키가 충돌해 캡처 저장이 실패했다. 실패 테스트로 재현한 뒤 키에 `lease_id`를 추가했다. 예전 키의 실제 DB 복사본은 9,038행을 유지한 채 변환되고 `integrity_check`가 `ok`였다. |
 | 커넥션 경고 실제 캡처 확인 | PASSED | 실제 부하 캡처 2건에서 개인화 추천 라우트만 반복 획득으로 표시(요청 5건, 요청당 38번). 동시 점유와 측정 실패 표시는 **합성 캡처**, 트랜잭션 안 외부 호출은 데모·합성 캡처로 브라우저에서 확인. |
 | 자체 오버헤드 전후 비교 | PASSED | JMH `-wi 2 -i 5 -f 2 -w 1 -r 1`, 커밋 `f31518a` → 이번 변경. IDLE 1.357 ± 0.044 → 1.408 ± 0.252 µs, CAPTURING(NORMALIZED) 14.231 ± 3.134 → 12.882 ± 2.764 µs, 원본 Hikari 1.415 ± 0.127 → 1.255 ± 0.060 µs. 차이가 오차 범위 안이라 비용 변화는 확인되지 않았다. 다른 컨테이너가 실행 중인 PC에서 측정했다. |
-| 미검증 | NOT_RUN | 원격 CI. IN 값 1만 개를 실제 서비스에 다시 보내는 재현(단위 테스트로만 확인). 새 코드로 실서비스를 다시 캡처한 전체 SQL 표시와 동시 점유·외부 호출 경고. |
+| 실서비스 결함·측정 실패 격리·커넥션 경고 원격 CI | PASSED | [CI 52065863811](https://github.com/guseoh/Scree/actions/runs/52065863811) — `ubuntu-latest`(2m 43s, MySQL 8.4 통합 포함) · `windows-latest`(2m 6s) 통과. 검증한 커밋 `526e99d`와 병합 커밋 `83fb154`의 파일 내용은 같다. |
+| 미검증 | NOT_RUN | IN 값 1만 개를 실제 서비스에 다시 보내는 재현(단위 테스트로만 확인). 새 코드로 실서비스를 다시 캡처한 전체 SQL 표시와 동시 점유·외부 호출 경고. |
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
