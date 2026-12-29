@@ -304,6 +304,31 @@ class SqliteCaptureStoreTest {
         }
     }
 
+    @Test
+    void includesFailedAcquiresInRouteWaitsEvenWithoutALease() {
+        List<ScreeEvent> events = sampleEvents("waits", "waits", 1, 42L);
+        events.removeLast();
+        events.removeLast();
+        for (long id = 1; id <= 2; id++) {
+            events.add(new LeaseAcquireEvent(2, "waits", 100 + id, "LEASE_ACQUIRE", 30 * MS, 530 * MS, 500 * MS,
+                    id, id, null, "hikari", id + 1, null, "FAILURE", null, null, null));
+            events.add(new HttpRequestEvent(2, "waits", 200 + id, "HTTP_REQUEST", 0, 540 * MS, 540 * MS,
+                    id, id, null, "GET", "/route/" + id, 503, "FAILURE", null));
+        }
+        events.add(new CaptureEndEvent(2, "waits", 300, "CAPTURE_END", 540 * MS, 541 * MS, MS,
+                "COMPLETE", events.size(), events.size(), 0, 0, 0, 0, false, false));
+        var analyzed = CaptureAnalyzer.analyze(events);
+        var routes = analyzed.overview().topRoutes();
+        assertEquals(2, routes.size());
+        routes.forEach(route -> assertEquals(500.0, route.p95AcquireWaitMs()));
+        try (var store = new SqliteCaptureStore(temp.resolve("waits.db"))) {
+            store.initialize();
+            store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("waits.jsonl"));
+            store.finalizeCapture("waits", analyzed, 1000L, events.size());
+            assertEquals(routes, store.findOverview("waits").orElseThrow().topRoutes());
+        }
+    }
+
     private static List<ScreeEvent> sampleEvents(String captureId, String label, int sqlRepeats, long connId) {
         List<ScreeEvent> events = new ArrayList<>();
         long eid = 0;

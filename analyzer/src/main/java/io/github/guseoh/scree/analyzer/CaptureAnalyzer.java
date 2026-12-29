@@ -466,7 +466,7 @@ public final class CaptureAnalyzer {
         }
 
         // Route summaries
-        List<RouteSummary> topRoutes = computeRouteSummaries(requests, leases, acquireByLease, opsByLease);
+        List<RouteSummary> topRoutes = computeRouteSummaries(requests, leases, acquireAttempts, requestById, opsByLease);
 
         CaptureRunRecord run = new CaptureRunRecord(
                 captureId,
@@ -609,7 +609,8 @@ public final class CaptureAnalyzer {
 
     private static List<RouteSummary> computeRouteSummaries(List<HttpRequestRecord> requests,
                                                             List<ConnectionLeaseRecord> leases,
-                                                            Map<Long, AcquireAttemptRecord> acquireByLease,
+                                                            List<AcquireAttemptRecord> attempts,
+                                                            Map<Long, HttpRequestRecord> requestById,
                                                             Map<Long, List<JdbcOperationRecord>> opsByLease) {
         Map<String, RouteAccum> byRoute = new LinkedHashMap<>();
         for (HttpRequestRecord req : requests) {
@@ -619,6 +620,13 @@ public final class CaptureAnalyzer {
             String key = req.httpMethod() + " " + req.routeTemplate();
             RouteAccum acc = byRoute.computeIfAbsent(key, ignored -> new RouteAccum(req.httpMethod(), req.routeTemplate()));
             acc.requestCount++;
+        }
+        // Failed attempts have no lease, but still contribute to the request's wait distribution.
+        for (AcquireAttemptRecord attempt : attempts) {
+            RouteAccum route = byRoute.get(formatRoute(requestById.get(attempt.requestId())));
+            if (route != null) {
+                route.acquireWaitsMs.add(attempt.waitDurationNanos() / NANOS_PER_MS);
+            }
         }
         for (ConnectionLeaseRecord lease : leases) {
             if (lease.routeTemplate() == null) {
@@ -633,10 +641,6 @@ public final class CaptureAnalyzer {
             }
             acc.leaseCount++;
             acc.leaseDurationsMs.add(lease.durationNanos() / NANOS_PER_MS);
-            AcquireAttemptRecord acquire = acquireByLease.get(lease.leaseId());
-            if (acquire != null) {
-                acc.acquireWaitsMs.add(acquire.waitDurationNanos() / NANOS_PER_MS);
-            }
             long sqlCount = 0L;
             for (JdbcOperationRecord op : opsByLease.getOrDefault(lease.leaseId(), List.of())) {
                 if ("JDBC_EXECUTE".equals(op.category())) {

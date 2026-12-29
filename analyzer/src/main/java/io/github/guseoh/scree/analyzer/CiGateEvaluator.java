@@ -1,5 +1,6 @@
 package io.github.guseoh.scree.analyzer;
 
+import io.github.guseoh.scree.analyzer.model.AnalyzedCapture;
 import io.github.guseoh.scree.analyzer.model.AnalyzedCapture.CaptureOverview;
 
 import java.util.ArrayList;
@@ -43,8 +44,49 @@ public final class CiGateEvaluator {
             List<Violation> violations
     ) {}
 
+    public static GateResult evaluate(AnalyzedCapture capture, Thresholds t) {
+        return evaluate(capture.overview(), capture, t);
+    }
+
+    /** For strict SQL and lock checks pass the full capture so that coverage can be verified. */
     public static GateResult evaluate(CaptureOverview overview, Thresholds t) {
+        return evaluate(overview, null, t);
+    }
+
+    private static Violation missing(String metric, String reason) {
+        return new Violation(metric, "UNAVAILABLE", "OBSERVED", "Insufficient evidence: " + reason);
+    }
+
+    private static GateResult evaluate(CaptureOverview overview, AnalyzedCapture capture, Thresholds t) {
         List<Violation> violations = new ArrayList<>();
+        if (t.requireComplete()) {
+            if ((t.maxP95AcquireWaitMs() != null || t.maxFailedAcquires() != null)
+                    && overview.totalAcquireAttempts() == 0) {
+                violations.add(missing("acquireAttempts", "no acquisition attempts"));
+            }
+            if ((t.maxP95LeaseDurationMs() != null || t.maxOsivLeases() != null || t.maxPostTxIdleHolds() != null)
+                    && overview.totalLeases() == 0) {
+                violations.add(missing("leases", "no leases"));
+            }
+            if ((t.maxNPlusOneRequests() != null || t.maxRepeatedAcquireRequests() != null
+                    || t.maxConcurrentLeaseRequests() != null) && overview.totalRequests() == 0) {
+                violations.add(missing("requests", "no HTTP requests"));
+            }
+            if (t.maxNPlusOneLeases() != null || t.maxNPlusOneRequests() != null) {
+                if (capture == null || "OFF".equals(capture.run().sqlFingerprintMode())) {
+                    violations.add(missing("sqlFingerprints", "SQL fingerprinting disabled or unverified"));
+                } else if (capture.run().sqlAnalysisFailures() > 0 || capture.jdbcOperations().stream()
+                        .anyMatch(op -> "JDBC_EXECUTE".equals(op.category()) && op.sqlFingerprint() == null)) {
+                    violations.add(missing("sqlFingerprints", "SQL fingerprint coverage is incomplete"));
+                } else if (capture.sqlHotspots().isEmpty()) {
+                    violations.add(missing("sqlFingerprints", "no fingerprinted SQL executions"));
+                }
+            }
+            if (t.maxLockWaits() != null && (capture == null || capture.lockPollSamples().stream()
+                    .noneMatch(poll -> "SUCCESS".equals(poll.outcome())))) {
+                violations.add(missing("lockPollSamples", "no successful lock polls"));
+            }
+        }
         if (t.requireComplete() && !"COMPLETE".equals(overview.completeness())) {
             violations.add(new Violation(
                     "completeness", overview.completeness(), "COMPLETE",

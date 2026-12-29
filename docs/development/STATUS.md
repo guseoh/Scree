@@ -66,6 +66,13 @@
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
+### P0 진단 정확도 수정 (2026-12-29 · 로컬 작업 트리)
+
+- 구현 완료. 라우트 대기 P95는 요청에 연결된 실패 시도까지 포함한다. 락 순환 후보와 최상위 차단자는 성공한 표본별로 판정한 뒤 중복을 제거한다. 전체 그래프에는 누적 관측 관계를 유지한다.
+- `scree check --require-complete`는 지정한 검사에 필요한 표본이 없거나 SQL 지문이 누락되면 위반 사유와 함께 종료 코드 1을 반환한다. 엄격한 SQL·락 검사에는 `CiGateEvaluator.evaluate(AnalyzedCapture, Thresholds)`를 사용한다. 개요만 전달하면 수집 근거를 검증할 수 없다.
+- 검증 통과. `.\gradlew.bat --offline --no-daemon --console=plain :server:test --tests "*SqliteCaptureStoreTest"` 후 `.\gradlew.bat --offline --no-daemon --console=plain :analyzer:test :server:test` 실행. 분석기 21건, 서버 18건 통과, 건너뜀 0건. `npm --prefix ui run typecheck`와 `npm --prefix ui test` 17건 통과.
+- 실제 DB의 계측 경계에는 변경이 없어 합성 이벤트와 SQLite·CLI 회귀 테스트로 검증했다. 실제 MySQL·PostgreSQL 부하, 브라우저 수동 확인과 원격 CI는 실행하지 않았다. 학습 상태는 기존 기록을 유지한다.
+
 ## 인계
 
 Phase 0~6 로드맵, Hardening 4, UI/UX 개편, 그리고 고도화 Track A~D까지 모두 구현·검증 완료되어 `main`에 반영되었다.

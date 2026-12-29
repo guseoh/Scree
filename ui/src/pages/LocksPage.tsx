@@ -120,7 +120,7 @@ export function LocksPage({ onSelectLease }: { onSelectLease: (leaseId: number) 
       {deadlocks.length > 0 && (
         <div className="banner banner-error">
           <span>
-            <strong>{locale === 'ko' ? '데드락 순환 감지됨:' : 'Deadlock Cycle Detected:'}</strong>{' '}
+            <strong>{locale === 'ko' ? '동일 표본 내 데드락 후보:' : 'Possible deadlock in a single poll:'}</strong>{' '}
             {deadlocks.map((c) => [...c, c[0]].join(' → ')).join(' | ')}
           </span>
         </div>

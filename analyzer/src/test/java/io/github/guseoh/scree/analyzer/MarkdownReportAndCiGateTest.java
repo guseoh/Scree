@@ -10,6 +10,7 @@ import io.github.guseoh.scree.core.event.JdbcCommitEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
 import io.github.guseoh.scree.core.event.LeaseAcquireEvent;
 import io.github.guseoh.scree.core.event.LeaseReleaseEvent;
+import io.github.guseoh.scree.core.event.LockPollSampleEvent;
 import io.github.guseoh.scree.core.event.ScreeEvent;
 import org.junit.jupiter.api.Test;
 
@@ -41,8 +42,8 @@ class MarkdownReportAndCiGateTest {
         String text = MarkdownReportExporter.exportTextSummary(fast);
         assertTrue(text.contains("Scree Analysis: After"));
 
-        var strict = new CiGateEvaluator.Thresholds(20.0, 50.0, 0L, 0L, 0L, 0L, true);
-        var failed = CiGateEvaluator.evaluate(slow.overview(), strict);
+        var strict = new CiGateEvaluator.Thresholds(20.0, 50.0, 0L, 0L, 0L, null, true);
+        var failed = CiGateEvaluator.evaluate(slow, strict);
         assertFalse(failed.passed());
         assertTrue(failed.violations().stream().anyMatch(v -> "p95AcquireWaitMs".equals(v.metric())));
         assertTrue(failed.violations().stream().anyMatch(v -> "nPlusOneSuspectedLeases".equals(v.metric())));
@@ -66,8 +67,39 @@ class MarkdownReportAndCiGateTest {
         assertTrue(riskyMd.contains("| `CONCURRENT_LEASES` | `GET /api/items` | 1 | 2 | — | #2 |"), riskyMd);
         assertTrue(riskyMd.contains("| `EXTERNAL_IO_IN_TX` | `GET /api/items` | 1 | 1 | `stock.example` x1, 2.00 ms |"), riskyMd);
 
-        var passed = CiGateEvaluator.evaluate(fast.overview(), strict);
+        var passed = CiGateEvaluator.evaluate(fast, strict);
         assertTrue(passed.passed(), () -> "Expected pass, got violations: " + passed.violations());
+    }
+
+    @Test
+    void strictGateRequiresSuccessfulPollingOnlyWhenCheckingLocks() {
+        var strict = new CiGateEvaluator.Thresholds(null, null, null, null, null, 0L, true);
+        var events = buildSample("c", "polls", 1, 1);
+        assertFalse(CiGateEvaluator.evaluate(CaptureAnalyzer.analyze(events), strict).passed());
+        events.add(new LockPollSampleEvent(2, "c", 100, "LOCK_POLL_SAMPLE", 0, MS, MS, 1, 0, "FAILURE", null));
+        var failed = CiGateEvaluator.evaluate(CaptureAnalyzer.analyze(events), strict);
+        assertEquals("lockPollSamples", failed.violations().getFirst().metric());
+        events.add(new LockPollSampleEvent(2, "c", 101, "LOCK_POLL_SAMPLE", MS, 2 * MS, MS, 2, 0, "SUCCESS", null));
+        assertTrue(CiGateEvaluator.evaluate(CaptureAnalyzer.analyze(events), strict).passed());
+    }
+
+    @Test
+    void strictGateRejectsMissingOrPartialFingerprintsAndEmptyTimings() {
+        var strict = new CiGateEvaluator.Thresholds(null, null, null, 0L, null, null, true);
+        var events = buildSample("c", "sql", 1, 1);
+        var start = events.set(0, new CaptureStartEvent(2, "c", 1, "CAPTURE_START", 0, 0, 0,
+                "sql", List.of(), "", "25", "test", "pool", 4, "OFF", null, 1024, 2000));
+        var disabled = CaptureAnalyzer.analyze(events);
+        assertFalse(CiGateEvaluator.evaluate(disabled, strict).passed());
+        assertTrue(CiGateEvaluator.evaluate(disabled,
+                new CiGateEvaluator.Thresholds(null, null, null, 0L, null, null, false)).passed());
+        events.set(0, start);
+        events.set(events.size() - 1, new CaptureEndEvent(2, "c", 100, "CAPTURE_END", 20 * MS, 21 * MS, MS,
+                "COMPLETE", 6, 6, 0, 0, 0, 0, false, false, 0, 1));
+        assertFalse(CiGateEvaluator.evaluate(CaptureAnalyzer.analyze(events), strict).passed());
+        var empty = CaptureAnalyzer.analyze(List.of(start, buildSample("c", "empty", 0, 1).getLast()));
+        var times = new CiGateEvaluator.Thresholds(10.0, 10.0, null, null, null, null, true);
+        assertEquals(2, CiGateEvaluator.evaluate(empty, times).violations().size());
     }
 
     private static List<ScreeEvent> buildSample(String cid, String label, int repeats, long waitMs) {

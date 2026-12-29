@@ -98,6 +98,7 @@ public final class LockCorrelationEngine {
         Map<String, LockNodeView> nodes = new LinkedHashMap<>();
         Map<String, EdgeAccum> edgeAccums = new LinkedHashMap<>();
 
+        Map<Long, Map<String, Set<String>>> graphsByPoll = new LinkedHashMap<>();
         for (LockWaitEdgeRecord e : edges) {
             LockNodeView waiterNode = buildNode(e.waiterLeaseId(), e.waiterConnId(), e.waiterMappingStatus(), routeByLeaseId);
             LockNodeView blockerNode = buildNode(e.blockerLeaseId(), e.blockerConnId(), e.blockerMappingStatus(), routeByLeaseId);
@@ -105,6 +106,11 @@ public final class LockCorrelationEngine {
             nodes.putIfAbsent(blockerNode.nodeId(), blockerNode);
 
             LockPollSampleRecord sample = sampleById.get(e.pollId());
+            if (sample != null && "SUCCESS".equals(sample.outcome())) {
+                graphsByPoll.computeIfAbsent(e.pollId(), ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(waiterNode.nodeId(), ignored -> new LinkedHashSet<>())
+                        .add(blockerNode.nodeId());
+            }
             Long observedAt = sample != null ? sample.startOffsetNanos() : null;
             String key = waiterNode.nodeId() + "->" + blockerNode.nodeId() + "|"
                     + nullToEmpty(e.lockTable()) + "|" + nullToEmpty(e.lockIndex()) + "|"
@@ -135,36 +141,32 @@ public final class LockCorrelationEngine {
         }
         aggregatedEdges.sort(Comparator.comparingInt(LockEdgeAggregateView::observedSamples).reversed());
 
-        // Identify Root Blockers (blockers with zero outgoing wait edges) & Deadlock Cycles
-        Set<String> waiters = new LinkedHashSet<>();
-        Set<String> blockers = new LinkedHashSet<>();
-        Map<String, Set<String>> adj = new LinkedHashMap<>();
-        for (LockEdgeAggregateView e : aggregatedEdges) {
-            waiters.add(e.waiterNodeId());
-            blockers.add(e.blockerNodeId());
-            adj.computeIfAbsent(e.waiterNodeId(), ignored -> new LinkedHashSet<>()).add(e.blockerNodeId());
-        }
-        List<String> rootBlockers = new ArrayList<>();
-        for (String b : blockers) {
-            if (!waiters.contains(b)) {
-                rootBlockers.add(b);
-            }
-        }
-        List<List<String>> deadlockCycles = detectDeadlockCycles(adj);
-
-        return new LockContentionView(polling, List.copyOf(nodes.values()), List.copyOf(aggregatedEdges),
-                List.copyOf(rootBlockers), deadlockCycles);
-    }
-
-    private static List<List<String>> detectDeadlockCycles(Map<String, Set<String>> adj) {
+        // Aggregate frequencies across time, but only infer dependencies within a single snapshot.
+        Set<String> rootBlockers = new LinkedHashSet<>();
         List<List<String>> cycles = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
+        for (Map<String, Set<String>> adj : graphsByPoll.values()) {
+            for (Set<String> blockers : adj.values()) {
+                for (String blocker : blockers) {
+                    if (!adj.containsKey(blocker)) {
+                        rootBlockers.add(blocker);
+                    }
+                }
+            }
+            detectDeadlockCycles(adj, cycles, seenKeys);
+        }
+
+        return new LockContentionView(polling, List.copyOf(nodes.values()), List.copyOf(aggregatedEdges),
+                List.copyOf(rootBlockers), List.copyOf(cycles));
+    }
+
+    private static void detectDeadlockCycles(Map<String, Set<String>> adj, List<List<String>> cycles,
+                                             Set<String> seenKeys) {
         for (String start : adj.keySet()) {
             List<String> path = new ArrayList<>();
             Set<String> onStack = new HashSet<>();
             dfsCycles(start, adj, path, onStack, cycles, seenKeys);
         }
-        return List.copyOf(cycles);
     }
 
     private static void dfsCycles(String curr, Map<String, Set<String>> adj, List<String> path,
