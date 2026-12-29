@@ -66,6 +66,23 @@ class LockCorrelationEngineTest {
     }
 
     @Test
+    void reversedWaitsInSeparatePollsAreNotACycle() {
+        var polls = List.of(
+                new LockPollSampleEvent(2, "c", 1, "LOCK_POLL_SAMPLE", 0, MS, MS, 1, 1, "SUCCESS", null),
+                new LockPollSampleEvent(2, "c", 2, "LOCK_POLL_SAMPLE", 50 * MS, 51 * MS, MS, 2, 1, "SUCCESS", null));
+        var waits = List.of(
+                new LockWaitObservedEvent(2, "c", 3, "LOCK_WAIT_OBSERVED", 0, MS, MS,
+                        1, 101L, 102L, 1L, 2L, "a", "b", "s", "t", "i", "RECORD", "X", "WAITING"),
+                new LockWaitObservedEvent(2, "c", 4, "LOCK_WAIT_OBSERVED", 50 * MS, 51 * MS, MS,
+                        2, 102L, 101L, 2L, 1L, "c", "d", "s", "t", "i", "RECORD", "X", "WAITING"));
+        var result = LockCorrelationEngine.correlate(polls, waits, Map.of(), 50);
+        var view = LockCorrelationEngine.buildView(50, result.pollSamples(), result.lockEdges(), Map.of());
+        assertEquals(2, view.edges().size());
+        assertEquals(List.of("session:102", "session:101"), view.rootBlockerNodeIds());
+        assertTrue(view.deadlockCycles().isEmpty());
+    }
+
+    @Test
     void identifiesRootBlockersInChainAndDetectsDeadlockCycles() {
         // Chain: lease:3 -> lease:2 -> lease:1 (only lease:1 is root blocker)
         ConnectionLeaseRecord l1 = lease(1, 101, 0, 500 * MS, "POST /a");

@@ -129,7 +129,7 @@ public final class MarkdownReportExporter {
         if (locks != null && !locks.edges().isEmpty()) {
             sb.append("\n## Lock Contention\n\n");
             if (!locks.deadlockCycles().isEmpty()) {
-                sb.append("> **DEADLOCK CYCLE DETECTED:** ");
+                sb.append("> **POSSIBLE DEADLOCK (same poll):** ");
                 for (int i = 0; i < locks.deadlockCycles().size(); i++) {
                     if (i > 0) sb.append(" | ");
                     List<String> cycle = locks.deadlockCycles().get(i);
@@ -138,7 +138,7 @@ public final class MarkdownReportExporter {
                 sb.append("\n\n");
             }
             if (!locks.rootBlockerNodeIds().isEmpty()) {
-                sb.append("- **Root Blockers:** ")
+                sb.append("- **Root Blockers (across polls):** ")
                         .append(String.join(", ", locks.rootBlockerNodeIds().stream().map(id -> "`" + id + "`").toList()))
                         .append("\n");
             }

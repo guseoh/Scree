@@ -232,17 +232,22 @@ final class SqliteQueryDao {
         long postTxIdleLeases = scalarLong(conn, "SELECT COUNT(*) FROM connection_leases WHERE capture_id = ? AND post_tx_idle_hold = 1", captureId);
 
         List<Double> acquireWaitsMs = new ArrayList<>();
-        Map<Long, Long> acquireWaitByLease = new HashMap<>();
+        Map<String, List<Double>> routeAcquireMs = new LinkedHashMap<>();
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT lease_id, wait_duration_nanos FROM acquire_attempts WHERE capture_id = ?")) {
+                """
+                SELECT r.http_method || ' ' || r.route_template, a.wait_duration_nanos
+                FROM acquire_attempts a LEFT JOIN http_requests r
+                  ON r.capture_id = a.capture_id AND r.request_id = a.request_id
+                WHERE a.capture_id = ?
+                """)) {
             ps.setString(1, captureId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     long w = rs.getLong(2);
                     acquireWaitsMs.add(w / NANOS_PER_MS);
-                    Long lid = readNullableLong(rs, 1);
-                    if (lid != null) {
-                        acquireWaitByLease.put(lid, w);
+                    String route = rs.getString(1);
+                    if (route != null) {
+                        routeAcquireMs.computeIfAbsent(route, ignored -> new ArrayList<>()).add(w / NANOS_PER_MS);
                     }
                 }
             }
@@ -251,7 +256,6 @@ final class SqliteQueryDao {
         List<Double> leaseDurationsMs = new ArrayList<>();
         List<long[]> intervals = new ArrayList<>();
         Map<String, List<Double>> routeLeaseMs = new LinkedHashMap<>();
-        Map<String, List<Double>> routeAcquireMs = new LinkedHashMap<>();
         Map<String, Long> routeLeaseCounts = new LinkedHashMap<>();
         boolean anyOverlap = false;
         try (PreparedStatement ps = conn.prepareStatement("""
@@ -261,7 +265,6 @@ final class SqliteQueryDao {
             ps.setString(1, captureId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    long leaseId = rs.getLong(1);
                     String route = rs.getString(2);
                     long start = rs.getLong(3);
                     long end = rs.getLong(4);
@@ -274,10 +277,6 @@ final class SqliteQueryDao {
                     if (route != null) {
                         routeLeaseMs.computeIfAbsent(route, ignored -> new ArrayList<>()).add(dur / NANOS_PER_MS);
                         routeLeaseCounts.merge(route, 1L, Long::sum);
-                        Long aw = acquireWaitByLease.get(leaseId);
-                        if (aw != null) {
-                            routeAcquireMs.computeIfAbsent(route, ignored -> new ArrayList<>()).add(aw / NANOS_PER_MS);
-                        }
                     }
                 }
             }

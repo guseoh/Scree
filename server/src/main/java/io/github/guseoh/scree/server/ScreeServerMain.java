@@ -132,7 +132,7 @@ public final class ScreeServerMain {
             throw new IllegalArgumentException("Capture file not found: " + opts.eventsPath());
         }
         AnalyzedCapture analyzed = CaptureAnalyzer.analyzeFile(opts.eventsPath());
-        CiGateEvaluator.GateResult result = CiGateEvaluator.evaluate(analyzed.overview(), opts.thresholds());
+        CiGateEvaluator.GateResult result = CiGateEvaluator.evaluate(analyzed, opts.thresholds());
         if ("json".equals(opts.format())) {
             out.println(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(result));
         } else {
@@ -422,7 +422,7 @@ public final class ScreeServerMain {
                     --max-concurrent-lease-requests <n>  Fail if requests holding 2 or more connections at once exceed n
                     --max-external-io-in-tx <n>  Fail if external calls inside a transaction exceed n
                     --max-lock-waits <n>        Fail if lock wait observations exceed n
-                    --require-complete          Fail if capture completeness is not COMPLETE
+                    --require-complete          Require COMPLETE and evidence for requested checks
 
                   --version, -v         Show Scree version
                   --help, -h            Show this help message
