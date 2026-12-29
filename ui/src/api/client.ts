@@ -145,6 +145,11 @@ export const api = {
     );
   },
 
+  requestFlow: (captureId: string, requestId: number, signal?: AbortSignal) =>
+    requestJson<Array<{kind: string; leaseId: number | null; transactionId: number | null; outcome: string;
+      startNanos: number; endNanos: number; site: string | null; fingerprint: string | null}>>(
+      `/api/captures/${encodeURIComponent(captureId)}/requests/${requestId}`, { signal }),
+
   getLeaseDetail: (captureId: string, leaseId: number, signal?: AbortSignal) =>
     requestJson<LeaseDetailResponse>(
       `/api/captures/${encodeURIComponent(captureId)}/leases/${leaseId}`,

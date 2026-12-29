@@ -253,7 +253,7 @@ final class SqliteIngestDao {
             }
 
             String[] childTables = {
-                    "lock_wait_edges", "lock_poll_samples", "lease_time_slices", "jdbc_operations",
+                    "diagnostic_sites", "lock_wait_edges", "lock_poll_samples", "lease_time_slices", "jdbc_operations",
                     "sql_fingerprints", "connection_leases", "acquire_attempts", "physical_sessions",
                     "transactions", "http_requests"
             };
@@ -365,6 +365,15 @@ final class SqliteIngestDao {
             ps.setLong(15, l.durationNanos());
             setNullableString(ps, 16, l.callSite());
             ps.setInt(17, l.postTxIdleHold() ? 1 : 0);
+        });
+
+        insertChunked(conn, """
+                INSERT INTO diagnostic_sites (capture_id, kind, source_id, frame) VALUES (?, ?, ?, ?)
+                """, a.sites(), (ps, site) -> {
+            ps.setString(1, captureId);
+            ps.setString(2, site.kind());
+            ps.setLong(3, site.sourceId());
+            ps.setString(4, site.frame());
         });
 
         insertChunked(conn, """

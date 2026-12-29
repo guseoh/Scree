@@ -37,6 +37,8 @@ public interface CaptureStore extends AutoCloseable {
 
     boolean deleteCapture(String captureId);
 
+    List<RequestFlow> requestFlow(String captureId, long requestId);
+
     List<PoolWaits.Pool> poolWaits(String captureId);
 
     Optional<CaptureOverview> findOverview(String captureId);

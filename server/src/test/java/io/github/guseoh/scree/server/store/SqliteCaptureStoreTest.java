@@ -326,6 +326,11 @@ class SqliteCaptureStoreTest {
             store.initialize();
             store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("waits.jsonl"));
             store.finalizeCapture("waits", analyzed, 1000L, events.size());
+            var flow = store.requestFlow("waits", 1L);
+            assertTrue(flow.stream().anyMatch(row -> "Orders.acquire:12".equals(row.site())));
+            assertTrue(flow.stream().anyMatch(row -> "Orders.list:15".equals(row.site())));
+            assertTrue(flow.stream().anyMatch(row -> row.leaseId() == null && "FAILURE".equals(row.outcome())));
+            assertTrue(store.requestFlow("waits", 999L).isEmpty());
             var pool = store.poolWaits("waits").getFirst();
             assertEquals(1, pool.peak());
             assertEquals(10, pool.capacity());
@@ -346,12 +351,12 @@ class SqliteCaptureStoreTest {
         events.add(new TxBoundaryEvent(2, captureId, ++eid, "TX_BOUNDARY", 1 * MS, 1 * MS, 0,
                 1, 1L, 10L, "JDBC", "BEFORE_BEGIN", null, null));
         events.add(new LeaseAcquireEvent(2, captureId, ++eid, "LEASE_ACQUIRE", 2 * MS, 5 * MS, 3 * MS,
-                1, 1L, 10L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", connId, null));
+                1, 1L, 10L, "hikari", 1L, 1L, "SUCCESS", "AVAILABLE", connId, null, "Orders.acquire:12"));
         long cursor = 6 * MS;
         for (int i = 0; i < sqlRepeats; i++) {
             events.add(new JdbcExecuteEvent(2, captureId, ++eid, "JDBC_EXECUTE", cursor, cursor + 10 * MS, 10 * MS,
                     1, 1L, 10L, "hikari", 1L, "executeQuery", 1L, 10L,
-                    "deadbeef01234567", "SELECT * FROM orders WHERE id = ?", "SELECT", "SUCCESS", null));
+                    "deadbeef01234567", "SELECT * FROM orders WHERE id = ?", "SELECT", "SUCCESS", null, "Orders.list:15"));
             cursor += 12 * MS;
         }
         if ("cap-1".equals(captureId)) {

@@ -160,7 +160,7 @@ final class JdbcLease {
                         sql == null ? null : sql.fingerprint(),
                         capture.templateFor(sql),
                         sql == null ? null : sql.kind().name(),
-                        outcome, error
+                        outcome, error, CallSiteResolver.diagnosticSite()
                 );
                 case "JDBC_COMMIT" -> new JdbcCommitEvent(
                         ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,

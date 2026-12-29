@@ -66,7 +66,7 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
                     "LEASE_ACQUIRE", call.start(), end, end - call.start(),
                     call.threadId(), call.requestId(), call.transactionId(),
                     poolName, capture.id(), null, "FAILURE", null, null,
-                    CaptureSession.safeError(original)
+                    CaptureSession.safeError(original), CallSiteResolver.diagnosticSite()
             );
         } catch (Throwable measurementFailure) {
             capture.abandon(call);
@@ -92,7 +92,7 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
                     poolName, attemptId, leaseId, "SUCCESS",
                     sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
                     sessionId.isPresent() ? sessionId.getAsLong() : null,
-                    null
+                    null, CallSiteResolver.diagnosticSite()
             );
         } catch (Throwable measurementFailure) {
             capture.abandon(call);
