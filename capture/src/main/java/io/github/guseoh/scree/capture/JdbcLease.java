@@ -125,6 +125,9 @@ final class JdbcLease {
             finish(call, type, methodName, paramCount, sql, original, release);
             throw original;
         }
+        if ("ResultSet.next".equals(methodName)) {
+            methodName = Boolean.TRUE.equals(result) ? "ResultSet.next.row" : "ResultSet.next.end";
+        }
         finish(call, type, methodName, paramCount, sql, null, release);
         return result;
     }

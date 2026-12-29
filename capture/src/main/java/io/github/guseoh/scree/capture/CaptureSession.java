@@ -123,6 +123,7 @@ public class CaptureSession implements AutoCloseable {
         this.eventsPath = eventsPath;
         this.config = Objects.requireNonNull(config, "config");
         this.queue = new ArrayBlockingQueue<>(config.capacity());
+        markClock(false);
         CaptureStartEvent start = new CaptureStartEvent(
                 ScreeEvent.SCHEMA_VERSION,
                 captureId,
@@ -384,6 +385,7 @@ public class CaptureSession implements AutoCloseable {
             awaitSealPublished();
             Summary summary = summary();
             long stopAt = Math.max(0L, sealedAt.get());
+            markClock(true);
             long endNow = Math.max(stopAt, now());
             CaptureEndEvent end = new CaptureEndEvent(
                     ScreeEvent.SCHEMA_VERSION,
@@ -466,6 +468,14 @@ public class CaptureSession implements AutoCloseable {
             } catch (IOException suppressed) {
                 // Best-effort cleanup of temp file.
             }
+        }
+    }
+
+    private void markClock(boolean closing) {
+        try {
+            CaptureMarker.emit(captureId, originNanos, closing);
+        } catch (Throwable ignored) {
+            // JFR may be unavailable in a trimmed runtime. Capture must still work.
         }
     }
 
