@@ -102,6 +102,29 @@ class MarkdownReportAndCiGateTest {
         assertEquals(2, CiGateEvaluator.evaluate(empty, times).violations().size());
     }
 
+    @Test
+    void distinguishesFixedAndGrowingQueriesFromWrites() {
+        var growing = new java.util.TreeMap<Integer, AnalyzedCapture>();
+        var fixed = new java.util.TreeMap<Integer, AnalyzedCapture>();
+        for (int size : List.of(1, 5, 20)) {
+            growing.put(size, CaptureAnalyzer.analyze(buildSample("g", "g", size, 1)));
+            fixed.put(size, CaptureAnalyzer.analyze(buildSample("f", "f", 6, 1)));
+        }
+        assertEquals("GROWING_SELECT_CANDIDATE", QueryPatterns.compare(growing).getFirst().classification());
+        assertEquals("FIXED_REPEAT", QueryPatterns.compare(fixed).getFirst().classification());
+        var events = buildSample("w", "w", 6, 1);
+        events.replaceAll(e -> e instanceof JdbcExecuteEvent x
+                ? new JdbcExecuteEvent(2, "w", x.eventId(), x.type(), x.startOffsetNanos(), x.endOffsetNanos(),
+                        x.durationNanos(), 10, 1L, 100L, "hikari", 1L, "executeUpdate", 1L, 100L,
+                        "write", null, "UPDATE", "SUCCESS", null) : e);
+        var writes = CaptureAnalyzer.analyze(events);
+        assertEquals(0, writes.overview().nPlusOneSuspectedRequests());
+        assertEquals(0, writes.overview().nPlusOneSuspectedLeases());
+        assertEquals(6, writes.sqlHotspots().getFirst().maxPerRequestRepeat());
+        assertEquals("REPEATED_WRITE", QueryPatterns.compare(java.util.Map.of(1, writes, 5, writes, 20, writes))
+                .getFirst().classification());
+    }
+
     private static List<ScreeEvent> buildSample(String cid, String label, int repeats, long waitMs) {
         List<ScreeEvent> events = new ArrayList<>();
         long eid = 0;

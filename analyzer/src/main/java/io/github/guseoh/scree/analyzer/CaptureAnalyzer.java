@@ -569,7 +569,7 @@ public final class CaptureAnalyzer {
                 if (repeat > maxRepeat) {
                     maxRepeat = repeat;
                 }
-                if (repeat >= threshold) {
+                if ("SELECT".equals(acc.kind) && repeat >= threshold) {
                     suspectedCount++;
                     nPlusOneLeasesGlobal.add(entry.getKey());
                     if (sampleLeases.size() < 10) {
@@ -583,7 +583,7 @@ public final class CaptureAnalyzer {
             for (Map.Entry<Long, List<Long>> entry : acc.perRequestLeases.entrySet()) {
                 int repeat = entry.getValue().size();
                 maxRequestRepeat = Math.max(maxRequestRepeat, repeat);
-                if (repeat >= threshold) {
+                if ("SELECT".equals(acc.kind) && repeat >= threshold) {
                     suspectedRequests++;
                     nPlusOneRequestsGlobal.add(entry.getKey());
                     requestSamples.addAll(entry.getValue());

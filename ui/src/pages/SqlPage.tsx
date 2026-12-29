@@ -16,7 +16,7 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
   const { locale, t } = useI18n();
   const { notify } = useToast();
   const { id } = useParams();
-  const [tab, setTab] = useState<'all' | 'nplus1'>('all');
+  const [tab, setTab] = useState<'all' | 'nplus1' | 'writes'>('all');
   const [sortBy, setSortBy] = useState('totalTime');
   const [thresholdDraft, setThresholdDraft] = useState('5');
   const [threshold, setThreshold] = useState(5);
@@ -24,10 +24,15 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
 
   const query = useSqlHotspots(id, sortBy, threshold);
 
+  const repeatedWrite = (h: SqlHotspot) =>
+    ['INSERT', 'UPDATE', 'DELETE'].includes(h.sqlKind ?? '') &&
+    Math.max(h.maxPerRequestRepeat, h.maxPerLeaseRepeat) >= threshold;
+
   const rows = useMemo(() => {
     const all = query.data?.hotspots ?? [];
+    if (tab === 'writes') return all.filter(repeatedWrite);
     return tab === 'nplus1' ? all.filter(isNPlusOne) : all;
-  }, [query.data, tab]);
+  }, [query.data, tab, threshold]);
 
   const sqlSegments = useMemo(
     () => diffLookalikeSql((query.data?.hotspots ?? []).map((h) => h.sqlTemplate)),
@@ -83,6 +88,10 @@ export function SqlPage({ onSelectLease }: { onSelectLease: (leaseId: number) =>
             onClick={() => setTab('nplus1')}
           >
             {t.tabNPlusOne((query.data?.hotspots ?? []).filter(isNPlusOne).length)}
+          </button>
+          <button role="tab" aria-selected={tab === 'writes'}
+            className={`tab-btn ${tab === 'writes' ? 'active' : ''}`} onClick={() => setTab('writes')}>
+            {locale === 'ko' ? '반복 쓰기' : 'Repeated writes'} ({(query.data?.hotspots ?? []).filter(repeatedWrite).length})
           </button>
         </div>
 
