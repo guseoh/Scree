@@ -41,6 +41,19 @@ public final class ScreeServerMain {
     static int executeCli(String[] args, PrintStream out, PrintStream err) throws Exception {
         CliCommand command;
         try {
+            if (args.length > 0 && "patterns".equals(args[0])) {
+                var runs = new java.util.TreeMap<Integer, AnalyzedCapture>();
+                for (int i = 1; i < args.length; i++) {
+                    String[] parts = args[i].split("=", 2);
+                    if (parts.length != 2) throw new IllegalArgumentException("Expected items=events.jsonl");
+                    int items = Integer.parseInt(parts[0]);
+                    if (items < 1 || runs.containsKey(items)) throw new IllegalArgumentException("Invalid or duplicate size");
+                    runs.put(items, CaptureAnalyzer.analyzeFile(Path.of(parts[1])));
+                }
+                var patterns = io.github.guseoh.scree.analyzer.QueryPatterns.compare(runs);
+                out.println(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(patterns));
+                return 0;
+            }
             command = parseArgs(args);
         } catch (IllegalArgumentException invalid) {
             err.println(invalid.getMessage());
@@ -410,6 +423,9 @@ public final class ScreeServerMain {
 
                   scree analyze <events.jsonl> [--format text|json|md] [--output <file>]
                   scree compare <base.jsonl> <target.jsonl> [--format text|json|md] [--output <file>]
+                  scree patterns 1=small.jsonl 5=medium.jsonl 20=large.jsonl
+                    Compare SQL calls per request for at least three fixture sizes.
+
                   scree check <events.jsonl> [thresholds...] [--format text|json]
                     --max-p95-wait-ms <ms>      Fail if P95 acquire wait exceeds threshold
                     --max-p95-hold-ms <ms>      Fail if P95 lease duration exceeds threshold

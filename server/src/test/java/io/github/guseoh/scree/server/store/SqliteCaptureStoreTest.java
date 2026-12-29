@@ -342,6 +342,24 @@ class SqliteCaptureStoreTest {
         }
     }
 
+    @Test
+    void repeatedWritesRemainVisibleWithoutNPlusOneWarnings() {
+        var events = sampleEvents("write", "write", 6, 42L);
+        events.replaceAll(e -> e instanceof JdbcExecuteEvent x
+                ? new JdbcExecuteEvent(2, "write", x.eventId(), x.type(), x.startOffsetNanos(), x.endOffsetNanos(),
+                        x.durationNanos(), 1, 1L, 10L, "hikari", 1L, "executeUpdate", 1L, 10L,
+                        "write", null, "INSERT", "SUCCESS", null) : e);
+        try (var store = new SqliteCaptureStore(temp.resolve("writes.db"))) {
+            store.initialize();
+            store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("writes.jsonl"));
+            store.finalizeCapture("write", CaptureAnalyzer.analyze(events), 1000L, events.size());
+            var row = store.findSqlHotspots("write", "totalTime", 5).getFirst();
+            assertEquals(6, row.maxPerRequestRepeat());
+            assertEquals(0, row.nPlusOneSuspectedRequests());
+            assertEquals(0, store.findOverview("write").orElseThrow().nPlusOneSuspectedLeases());
+        }
+    }
+
     private static List<ScreeEvent> sampleEvents(String captureId, String label, int sqlRepeats, long connId) {
         List<ScreeEvent> events = new ArrayList<>();
         long eid = 0;

@@ -70,6 +70,8 @@
 
 - 개선 3단계 · 요청 단위 타임라인과 선택적 획득·SQL 호출 위치 · PASSED · `gradlew --offline :capture:test :analyzer:test :server:test` 및 UI `npm run typecheck`, `npm test` 통과. Lease 상세에서 같은 요청의 대기·점유·TX·작업을 시간순으로 연결한다. 대상 JVM의 `-Dscree.callSites=true`로 획득과 실행 위치를 추가 수집한다. 로컬 Docker 미기동으로 MySQL 검증은 PR CI에서 실행. 학습 확인 대기.
 
+- 개선 4단계 · N+1 조회 후보와 반복 쓰기 분리 및 입력 크기 비교 · PASSED · `gradlew --offline :analyzer:test :server:test`, UI `npm run typecheck`, `npm test` 통과. SQL 종류가 SELECT인 반복만 N+1에 반영한다. 반복 쓰기 탭과 세 규모 이상을 비교하는 `scree patterns` 명령을 제공한다. 로컬 Docker 미기동으로 MySQL 검증은 PR CI에서 실행. 학습 확인 대기.
+
 ### P0 진단 정확도 수정 (2026-12-29 · 로컬 작업 트리)
 
 - 구현 완료. 라우트 대기 P95는 요청에 연결된 실패 시도까지 포함한다. 락 순환 후보와 최상위 차단자는 성공한 표본별로 판정한 뒤 중복을 제거한다. 전체 그래프에는 누적 관측 관계를 유지한다.

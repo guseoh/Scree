@@ -245,7 +245,7 @@ public final class LiveTickAggregator implements AutoCloseable {
                 OpenLease lease = openLeases.get(ex.leaseId());
                 if (lease != null) {
                     lease.addOp(JdbcOperationMapper.fromEvent(ex));
-                    if (ex.sqlFingerprint() != null) {
+                    if ("SELECT".equals(ex.sqlKind()) && ex.sqlFingerprint() != null) {
                         int leaseRepeat = lease.fpCounts.merge(ex.sqlFingerprint(), 1, Integer::sum);
                         Long requestId = ex.requestId() != null ? ex.requestId() : lease.requestId;
                         if (requestId != null) {

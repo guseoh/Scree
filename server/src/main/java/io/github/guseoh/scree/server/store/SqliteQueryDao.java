@@ -212,7 +212,7 @@ final class SqliteQueryDao {
                 SELECT COUNT(DISTINCT lease_id) FROM (
                   SELECT lease_id, sql_fingerprint, COUNT(*) AS c
                   FROM jdbc_operations
-                  WHERE capture_id = ? AND category = 'JDBC_EXECUTE' AND sql_fingerprint IS NOT NULL
+                  WHERE capture_id = ? AND category = 'JDBC_EXECUTE' AND sql_kind = 'SELECT' AND sql_fingerprint IS NOT NULL
                   GROUP BY lease_id, sql_fingerprint
                   HAVING c >= ?
                 )
@@ -224,7 +224,7 @@ final class SqliteQueryDao {
                   SELECT COALESCE(jo.request_id, cl.acquired_request_id) AS req_id, jo.sql_fingerprint, COUNT(*) AS c
                   FROM jdbc_operations jo
                   LEFT JOIN connection_leases cl ON cl.capture_id = jo.capture_id AND cl.lease_id = jo.lease_id
-                  WHERE jo.capture_id = ? AND jo.category = 'JDBC_EXECUTE' AND jo.sql_fingerprint IS NOT NULL
+                  WHERE jo.capture_id = ? AND jo.category = 'JDBC_EXECUTE' AND jo.sql_kind = 'SELECT' AND jo.sql_fingerprint IS NOT NULL
                   GROUP BY req_id, jo.sql_fingerprint
                   HAVING req_id IS NOT NULL AND c >= ?
                 )
@@ -941,7 +941,7 @@ final class SqliteQueryDao {
                 if (entry.getValue() > maxRepeat) {
                     maxRepeat = entry.getValue();
                 }
-                if (entry.getValue() >= threshold) {
+                if ("SELECT".equals(r.sqlKind()) && entry.getValue() >= threshold) {
                     suspected++;
                     if (samples.size() < 10) {
                         samples.add(entry.getKey());
@@ -954,7 +954,7 @@ final class SqliteQueryDao {
             for (Map.Entry<Long, Integer> entry
                     : requestRepeatByFp.getOrDefault(r.sqlFingerprint(), Map.of()).entrySet()) {
                 maxRequestRepeat = Math.max(maxRequestRepeat, entry.getValue());
-                if (entry.getValue() >= threshold) {
+                if ("SELECT".equals(r.sqlKind()) && entry.getValue() >= threshold) {
                     suspectedRequests++;
                     requestSamples.addAll(requestLeasesByFp.get(r.sqlFingerprint()).get(entry.getKey()));
                 }
