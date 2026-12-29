@@ -234,6 +234,7 @@ final class SqliteSchema {
                 stmt.execute(sql);
             }
         }
+        ensureColumnExists(conn, "capture_runs", "pool_limits", "TEXT");
         ensureColumnExists(conn, "capture_runs", "observation_failures", "INTEGER NOT NULL DEFAULT 0");
         ensureColumnExists(conn, "capture_runs", "sql_analysis_failures", "INTEGER NOT NULL DEFAULT 0");
         ensureColumnExists(conn, "connection_leases", "call_site", "TEXT");

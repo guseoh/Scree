@@ -122,6 +122,22 @@ export interface ConnectionWarning {
   totalCallMs: number;
 }
 
+export type PoolWaits = {
+  name: string | null;
+  capacity: number | null;
+  peak: number;
+  failures: number;
+  p95Ms: number;
+  waits: {
+    attemptId: number;
+    requestId: number | null;
+    route: string | null;
+    failed: boolean;
+    ms: number;
+    holders: { leaseId: number; route: string | null; sameRequest: boolean; overlapMs: number }[];
+  }[];
+}[];
+
 export interface TimelineSlice {
   category: AttributionCategory;
   startOffsetNanos: number;

@@ -32,6 +32,7 @@ class MultiDataSourceStarterTest {
 
             assertEquals(List.of("pool-primary", "pool-replica"), registry.poolNames());
             assertEquals(10, registry.poolInfo().maxPoolSize());
+            assertEquals(2, registry.poolInfo().limits().size());
             assertTrue(registry.poolName().contains("pool-primary"));
             assertTrue(registry.poolName().contains("+1"));
 

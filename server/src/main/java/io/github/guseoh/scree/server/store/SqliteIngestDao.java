@@ -79,6 +79,11 @@ final class SqliteIngestDao {
                 ps.setString(12, now);
                 ps.executeUpdate();
             }
+            try (var ps = conn.prepareStatement("UPDATE capture_runs SET pool_limits = ? WHERE capture_id = ?")) {
+                ps.setString(1, JSON.writeValueAsString(event.poolLimits()));
+                ps.setString(2, event.captureId());
+                ps.executeUpdate();
+            }
         });
     }
 

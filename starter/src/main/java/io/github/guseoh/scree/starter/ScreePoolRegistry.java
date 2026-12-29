@@ -84,15 +84,17 @@ public final class ScreePoolRegistry {
             RegisteredPool only = snapshot.getFirst();
             return new PoolInfo(only.poolName(), only.maxPoolSize());
         }
+        Map<String, Integer> limits = new LinkedHashMap<>();
         int totalMax = 0;
         boolean anyMax = false;
         for (RegisteredPool p : snapshot) {
             if (p.maxPoolSize() != null) {
+                if (p.poolName() != null) limits.put(p.poolName(), p.maxPoolSize());
                 totalMax += p.maxPoolSize();
                 anyMax = true;
             }
         }
-        return new PoolInfo(poolName(), anyMax ? totalMax : null);
+        return new PoolInfo(poolName(), anyMax ? totalMax : null, Map.copyOf(limits));
     }
 
     public PoolMetrics poolMetrics() {

@@ -16,8 +16,22 @@ public record CaptureConfig(
         SqlFingerprintMode sqlFingerprintMode,
         String poolName,
         Integer maxPoolSize,
-        Integer lockPollIntervalMs
+        Integer lockPollIntervalMs,
+        java.util.Map<String, Integer> poolLimits
 ) {
+    public CaptureConfig(String label,
+        List<String> tags,
+        int capacity,
+        Duration drainTimeout,
+        Duration flushInterval,
+        int flushBatchSize,
+        SqlFingerprintMode sqlFingerprintMode,
+        String poolName,
+        Integer maxPoolSize,
+        Integer lockPollIntervalMs) {
+        this(label, tags, capacity, drainTimeout, flushInterval, flushBatchSize, sqlFingerprintMode, poolName, maxPoolSize, lockPollIntervalMs, java.util.Map.of());
+    }
+
     public static final int DEFAULT_CAPACITY = 16_384;
     public static final Duration DEFAULT_DRAIN_TIMEOUT = Duration.ofSeconds(5);
     public static final Duration DEFAULT_FLUSH_INTERVAL = Duration.ofMillis(150);
@@ -25,6 +39,7 @@ public record CaptureConfig(
 
     public CaptureConfig {
         label = (label == null || label.isBlank()) ? "capture" : label.trim();
+        poolLimits = poolLimits == null ? java.util.Map.of() : java.util.Map.copyOf(poolLimits);
         tags = tags == null ? List.of() : List.copyOf(tags);
         if (capacity < 1) {
             throw new IllegalArgumentException("Capture capacity must be positive");

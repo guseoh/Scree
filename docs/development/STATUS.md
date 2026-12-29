@@ -66,6 +66,8 @@
 
 재현 명령은 [기본 검증](slices/00-harness.md#기본-검증)을 참조한다.
 
+- 개선 2단계 · 풀별 포화도와 대기 구간의 점유자 분석 · PASSED · `gradlew --offline :starter:test --tests "*MultiDataSourceStarterTest" :server:test --tests "*SqliteCaptureStoreTest"` 및 UI `npm run typecheck`, `npm test` 통과. 완료된 캡처에서 각 풀의 피크와 P95, 실패 우선 상위 10건의 겹친 점유자를 표시한다. 과거 멀티 풀의 용량은 추정하지 않는다. 로컬 Docker 미기동으로 MySQL 검증은 PR CI에서 실행. 학습 확인 대기.
+
 ### P0 진단 정확도 수정 (2026-12-29 · 로컬 작업 트리)
 
 - 구현 완료. 라우트 대기 P95는 요청에 연결된 실패 시도까지 포함한다. 락 순환 후보와 최상위 차단자는 성공한 표본별로 판정한 뒤 중복을 제거한다. 전체 그래프에는 누적 관측 관계를 유지한다.
