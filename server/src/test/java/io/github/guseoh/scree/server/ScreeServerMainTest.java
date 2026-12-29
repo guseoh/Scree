@@ -51,6 +51,19 @@ class ScreeServerMainTest {
     }
 
     @Test
+    void runtimeAcceptsExistingCaptureWithoutRecording(@TempDir Path temp) throws Exception {
+        try (var store = new SqliteCaptureStore(temp.resolve("runtime.db"))) {
+            store.initialize();
+            DemoCaptureSeeder.seed(temp, store);
+        }
+        var buf = new ByteArrayOutputStream();
+        String path = temp.resolve(DemoCaptureSeeder.BEFORE_ID).resolve("events.jsonl").toString();
+        assertEquals(0, ScreeServerMain.executeCli(new String[]{"runtime", path}, new PrintStream(buf), System.err));
+        assertTrue(buf.toString().contains("nextCalls"));
+        assertTrue(buf.toString().contains("matchedRecording"));
+    }
+
+    @Test
     void checksK6SummaryAndRouteBudgets(@TempDir Path temp) throws Exception {
         try (var store = new SqliteCaptureStore(temp.resolve("load.db"))) {
             store.initialize();

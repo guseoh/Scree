@@ -41,6 +41,13 @@ public final class ScreeServerMain {
     static int executeCli(String[] args, PrintStream out, PrintStream err) throws Exception {
         CliCommand command;
         try {
+            if (args.length > 0 && "runtime".equals(args[0])) {
+                if (args.length < 2 || args.length > 3) throw new IllegalArgumentException("Expected runtime events.jsonl [recording.jfr]");
+                var report = io.github.guseoh.scree.analyzer.RuntimeEvidence.analyze(
+                        Path.of(args[1]), args.length == 3 ? Path.of(args[2]) : null);
+                out.println(new tools.jackson.databind.json.JsonMapper().writerWithDefaultPrettyPrinter().writeValueAsString(report));
+                return 0;
+            }
             if (args.length > 0 && "load-check".equals(args[0])) {
                 if (args.length != 2) throw new IllegalArgumentException("Expected load-check config.json");
                 return LoadCheck.run(Path.of(args[1]), out);
@@ -427,6 +434,7 @@ public final class ScreeServerMain {
 
                   scree analyze <events.jsonl> [--format text|json|md] [--output <file>]
                   scree compare <base.jsonl> <target.jsonl> [--format text|json|md] [--output <file>]
+                  scree runtime <events.jsonl> [recording.jfr]
                   scree load-check config.json
                     Compare repeated k6 summaries with route SQL and acquisition budgets.
 

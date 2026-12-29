@@ -24,7 +24,7 @@ class LeasedPreparedStatement extends LeasedStatement implements PreparedStateme
         return lease.observe("JDBC_EXECUTE", "executeLargeBatch", 0, preparedSql, pdelegate::executeLargeBatch);
     }
     @Override public java.sql.ResultSet executeQuery() throws java.sql.SQLException {
-        return lease.observe("JDBC_EXECUTE", "executeQuery", 0, preparedSql, () -> pdelegate.executeQuery());
+        return rows(lease.observe("JDBC_EXECUTE", "executeQuery", 0, preparedSql, () -> pdelegate.executeQuery()));
     }
     @Override public int executeUpdate() throws java.sql.SQLException {
         return lease.observe("JDBC_EXECUTE", "executeUpdate", 0, preparedSql, () -> pdelegate.executeUpdate());

@@ -12,6 +12,18 @@ class LeasedStatement implements Statement {
     final JdbcLease lease;
     final Connection appConnection;
     NormalizedSql lastBatchSql;
+    private MeasuredResultSet currentRows;
+
+    final java.sql.ResultSet rows(java.sql.ResultSet raw) {
+        if (raw == null) {
+            currentRows = null;
+            return null;
+        }
+        if (currentRows != null && currentRows.delegate == raw) return currentRows;
+        if (!Boolean.getBoolean("scree.resultSet")) return raw;
+        currentRows = new MeasuredResultSet(raw, this);
+        return currentRows;
+    }
 
     LeasedStatement(Statement delegate, JdbcLease lease, Connection appConnection) {
         this.delegate = delegate;
@@ -27,7 +39,7 @@ class LeasedStatement implements Statement {
     }
     @Override public java.sql.ResultSet executeQuery(java.lang.String p0) throws java.sql.SQLException {
         NormalizedSql sql = lease.normalizeSql(p0);
-        return lease.observe("JDBC_EXECUTE", "executeQuery", 1, sql, () -> delegate.executeQuery(p0));
+        return rows(lease.observe("JDBC_EXECUTE", "executeQuery", 1, sql, () -> delegate.executeQuery(p0)));
     }
     @Override public int executeUpdate(java.lang.String p0) throws java.sql.SQLException {
         NormalizedSql sql = lease.normalizeSql(p0);
@@ -49,7 +61,7 @@ class LeasedStatement implements Statement {
         NormalizedSql sql = lease.normalizeSql(p0);
         return lease.observe("JDBC_EXECUTE", "execute", 1, sql, () -> delegate.execute(p0));
     }
-    @Override public java.sql.ResultSet getResultSet() throws java.sql.SQLException { return delegate.getResultSet(); }
+    @Override public java.sql.ResultSet getResultSet() throws java.sql.SQLException { return rows(delegate.getResultSet()); }
     @Override public int getUpdateCount() throws java.sql.SQLException { return delegate.getUpdateCount(); }
     @Override public boolean getMoreResults() throws java.sql.SQLException { return delegate.getMoreResults(); }
     @Override public void setFetchDirection(int p0) throws java.sql.SQLException { delegate.setFetchDirection(p0); }
