@@ -250,8 +250,8 @@ public final class MarkdownReportExporter {
 
         if (!r.sqlDiffs().isEmpty()) {
             sb.append("\n## SQL Fingerprint Diff\n\n");
-            sb.append("| Status | Fingerprint | SQL Template | Count | Total Time |\n");
-            sb.append("| --- | --- | --- | ---: | ---: |\n");
+            sb.append("| Status | Fingerprint | SQL Template | Mean ms | Calls / HTTP request | Count | Total Time |\n");
+            sb.append("| --- | --- | --- | ---: | ---: | ---: | ---: |\n");
             int count = Math.min(MAX_SQL_ROWS, r.sqlDiffs().size());
             for (int i = 0; i < count; i++) {
                 SqlDiff sd = r.sqlDiffs().get(i);
@@ -259,6 +259,8 @@ public final class MarkdownReportExporter {
                 sb.append("| `").append(sd.status().name()).append("` | `")
                         .append(shortFingerprint(sd.sqlFingerprint())).append("` | `")
                         .append(escapeMd(truncate(sql, 80))).append("` | ")
+                        .append(metric(sd.baseAvgMs())).append(" -> ").append(metric(sd.targetAvgMs())).append(" | ")
+                        .append(metric(sd.baseCallsPerRequest())).append(" -> ").append(metric(sd.targetCallsPerRequest())).append(" | ")
                         .append(sd.baseCount()).append(" -> ").append(sd.targetCount()).append(" | ")
                         .append(fmtMs(sd.baseTotalMs())).append(" -> ").append(fmtMs(sd.targetTotalMs())).append(" |\n");
             }
@@ -322,6 +324,10 @@ public final class MarkdownReportExporter {
         sb.append("  OSIV Leases      : ").append(r.kpiDiff().osivExtendedLeases().base())
                 .append(" -> ").append(r.kpiDiff().osivExtendedLeases().target()).append("\n");
         return sb.toString();
+    }
+
+    private static String metric(Double value) {
+        return value == null ? "—" : String.format(java.util.Locale.ROOT, "%.3f", value);
     }
 
     private static SqlSummaryRow fromRecord(SqlHotspotRecord r) {

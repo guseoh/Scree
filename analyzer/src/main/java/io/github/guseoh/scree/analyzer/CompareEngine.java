@@ -103,8 +103,12 @@ public final class CompareEngine {
             double targetMs = t == null ? 0.0 : round2(t.totalDurationNanos() / NANOS_PER_MS);
             String template = t != null && t.sqlTemplate() != null ? t.sqlTemplate()
                     : (b != null ? b.sqlTemplate() : null);
-            SqlDiffStatus status = classifySqlDiff(b, t);
-            sqlDiffs.add(new SqlDiff(fp, template, status, baseCount, targetCount, baseMs, targetMs));
+            Double baseRate = callsPerRequest(baseCount, baseOverview.totalRequests());
+            Double targetRate = callsPerRequest(targetCount, targetOverview.totalRequests());
+            SqlDiffStatus status = classifySqlDiff(b, t, baseRate, targetRate);
+            sqlDiffs.add(new SqlDiff(fp, template, status, baseCount, targetCount, baseMs, targetMs,
+                    b == null ? null : b.avgDurationNanos() / NANOS_PER_MS,
+                    t == null ? null : t.avgDurationNanos() / NANOS_PER_MS, baseRate, targetRate));
         }
         sqlDiffs.sort(Comparator.comparingDouble(
                 (SqlDiff d) -> Math.abs(d.targetTotalMs() - d.baseTotalMs())).reversed());
@@ -113,25 +117,31 @@ public final class CompareEngine {
                 List.copyOf(attributionDiffs), List.copyOf(routeDiffs), List.copyOf(sqlDiffs));
     }
 
-    private static SqlDiffStatus classifySqlDiff(SqlHotspotRecord base, SqlHotspotRecord target) {
+    private static Double callsPerRequest(long count, long requests) {
+        return requests == 0 ? null : (double) count / requests;
+    }
+
+    private static SqlDiffStatus classifySqlDiff(SqlHotspotRecord base, SqlHotspotRecord target,
+                                                  Double baseRate, Double targetRate) {
         if (base != null && target == null) {
             return SqlDiffStatus.REMOVED_IN_TARGET;
         }
         if (base == null && target != null) {
             return SqlDiffStatus.NEW_IN_TARGET;
         }
-        long baseNanos = base.totalDurationNanos();
-        long targetNanos = target.totalDurationNanos();
+        // Use per-execution latency first, then frequency relative to the observed request volume.
+        double baseNanos = base.avgDurationNanos();
+        double targetNanos = target.avgDurationNanos();
         if (targetNanos < baseNanos * 0.95) {
             return SqlDiffStatus.IMPROVED;
         }
         if (targetNanos > baseNanos * 1.05) {
             return SqlDiffStatus.REGRESSED;
         }
-        if (target.executionCount() < base.executionCount()) {
+        if (baseRate != null && targetRate != null && targetRate < baseRate * 0.95) {
             return SqlDiffStatus.IMPROVED;
         }
-        if (target.executionCount() > base.executionCount()) {
+        if (baseRate != null && targetRate != null && targetRate > baseRate * 1.05) {
             return SqlDiffStatus.REGRESSED;
         }
         return SqlDiffStatus.UNCHANGED;

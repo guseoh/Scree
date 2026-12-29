@@ -72,6 +72,8 @@
 
 - 개선 4단계 · N+1 조회 후보와 반복 쓰기 분리 및 입력 크기 비교 · PASSED · `gradlew --offline :analyzer:test :server:test`, UI `npm run typecheck`, `npm test` 통과. SQL 종류가 SELECT인 반복만 N+1에 반영한다. 반복 쓰기 탭과 세 규모 이상을 비교하는 `scree patterns` 명령을 제공한다. 로컬 Docker 미기동으로 MySQL 검증은 PR CI에서 실행. 학습 확인 대기.
 
+- 개선 5단계 · 부하량을 반영한 SQL 비교와 k6 실행 예산 검사 · PASSED · `gradlew --offline :analyzer:test :server:test`, UI `npm run typecheck`, `npm test` 통과. SQL 실행당 시간과 전체 요청당 호출 빈도를 비교합니다. load-check는 k6 요약과 Scree 캡처 쌍에서 반복 실행 중앙값을 검사합니다. 로컬 Docker 미기동으로 MySQL 검증은 PR CI에서 실행. 학습 확인 대기.
+
 ### P0 진단 정확도 수정 (2026-12-29 · 로컬 작업 트리)
 
 - 구현 완료. 라우트 대기 P95는 요청에 연결된 실패 시도까지 포함한다. 락 순환 후보와 최상위 차단자는 성공한 표본별로 판정한 뒤 중복을 제거한다. 전체 그래프에는 누적 관측 관계를 유지한다.
