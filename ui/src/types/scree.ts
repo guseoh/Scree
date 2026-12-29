@@ -393,6 +393,10 @@ export interface CompareReport {
     status: SqlDiffStatus;
     baseCount: number;
     targetCount: number;
+    baseAvgMs: number | null;
+    targetAvgMs: number | null;
+    baseCallsPerRequest: number | null;
+    targetCallsPerRequest: number | null;
     baseTotalMs: number;
     targetTotalMs: number;
   }>;

@@ -51,6 +51,34 @@ class ScreeServerMainTest {
     }
 
     @Test
+    void checksK6SummaryAndRouteBudgets(@TempDir Path temp) throws Exception {
+        try (var store = new SqliteCaptureStore(temp.resolve("load.db"))) {
+            store.initialize();
+            DemoCaptureSeeder.seed(temp, store);
+        }
+        Files.writeString(temp.resolve("k6.json"), """
+                {"metrics":{"http_reqs":{"values":{"count":6}},"http_req_duration":{"values":{"p(95)":91}}}}
+                """);
+        var path = temp.resolve("config.json");
+        String config = """
+                {"route":"POST /api/orders/checkout",
+                 "base":[{"events":"%s/events.jsonl","summary":"k6.json"}],
+                 "target":[{"events":"%s/events.jsonl","summary":"k6.json"}],
+                 "maxHttpP95Ms":90}
+                """.formatted(DemoCaptureSeeder.BEFORE_ID, DemoCaptureSeeder.AFTER_ID);
+        Files.writeString(path, config);
+        String[] args = {"load-check", path.toString()};
+        var buf = new ByteArrayOutputStream();
+        assertEquals(1, ScreeServerMain.executeCli(args, new PrintStream(buf), System.err));
+        assertTrue(buf.toString().contains("httpP95Ms median"));
+        Files.writeString(path, config.replace(":90", ":100"));
+        assertEquals(0, ScreeServerMain.executeCli(args, new PrintStream(buf), System.err));
+        Files.writeString(temp.resolve("k6.json"), "{}");
+        assertEquals(2, ScreeServerMain.executeCli(args, new PrintStream(buf), new PrintStream(buf)));
+        assertEquals(5.0, LoadCheck.range(java.util.List.of(7.0, 1.0, 3.0, 9.0)).median());
+    }
+
+    @Test
     void executesAnalyzeCompareAndCheckSubcommands(@TempDir Path tempDir) throws Exception {
         Path capturesDir = tempDir.resolve("captures");
         try (SqliteCaptureStore store = new SqliteCaptureStore(tempDir.resolve("scree.db"))) {

@@ -65,6 +65,10 @@ public record CompareReport(
             long baseCount,
             long targetCount,
             double baseTotalMs,
-            double targetTotalMs
+            double targetTotalMs,
+            Double baseAvgMs,
+            Double targetAvgMs,
+            Double baseCallsPerRequest,
+            Double targetCallsPerRequest
     ) {}
 }

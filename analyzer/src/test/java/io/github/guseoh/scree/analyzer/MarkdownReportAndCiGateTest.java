@@ -125,6 +125,24 @@ class MarkdownReportAndCiGateTest {
                 .getFirst().classification());
     }
 
+    @Test
+    void distinguishesHigherLoadFromSlowerExecutions() {
+        var events = buildSample("q", "q", 1, 1);
+        var base = CaptureAnalyzer.analyze(events);
+        var twice = buildSample("q", "q", 2, 1);
+        twice.add(new HttpRequestEvent(2, "q", 200, "HTTP_REQUEST", 0, MS, MS,
+                11, 2L, null, "GET", "/api/items", 200, "SUCCESS", null));
+        var diff = CompareEngine.compare(base, CaptureAnalyzer.analyze(twice)).sqlDiffs().getFirst();
+        assertEquals(CompareReport.SqlDiffStatus.UNCHANGED, diff.status());
+        assertEquals(1.0, diff.targetCallsPerRequest());
+        events.replaceAll(e -> e instanceof JdbcExecuteEvent x
+                ? new JdbcExecuteEvent(2, "q", x.eventId(), x.type(), x.startOffsetNanos(), x.endOffsetNanos() + MS,
+                        x.durationNanos() + MS, 10, 1L, 100L, "hikari", 1L, "executeQuery", 1L, 100L,
+                        "fp1", null, "SELECT", "SUCCESS", null) : e);
+        assertEquals(CompareReport.SqlDiffStatus.REGRESSED, CompareEngine.compare(
+                CaptureAnalyzer.analyze(twice), CaptureAnalyzer.analyze(events)).sqlDiffs().getFirst().status());
+    }
+
     private static List<ScreeEvent> buildSample(String cid, String label, int repeats, long waitMs) {
         List<ScreeEvent> events = new ArrayList<>();
         long eid = 0;

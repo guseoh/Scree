@@ -357,6 +357,8 @@ export function ComparePage({
                       <tr>
                         <th>{t.colStatus}</th>
                         <th>{t.colTemplate}</th>
+                        <th>{locale === 'ko' ? '실행당 평균' : 'Mean per execution'}</th>
+                        <th>{locale === 'ko' ? '전체 요청당 횟수' : 'Calls per HTTP request'}</th>
                         <th>{t.colCountDiff}</th>
                         <th>{t.colTimeDiff}</th>
                       </tr>
@@ -379,6 +381,12 @@ export function ComparePage({
                                 sql={s.sqlTemplate ?? s.sqlFingerprint}
                                 segments={sqlSegments.get(s.sqlTemplate ?? '')}
                               />
+                            </td>
+                            <td className="mono-num">
+                              {s.baseAvgMs == null ? '—' : formatMs(s.baseAvgMs)} → {s.targetAvgMs == null ? '—' : formatMs(s.targetAvgMs)}
+                            </td>
+                            <td className="mono-num">
+                              {s.baseCallsPerRequest?.toFixed(3) ?? '—'} → {s.targetCallsPerRequest?.toFixed(3) ?? '—'}
                             </td>
                             <td className="mono-num">
                               {s.baseCount} → {s.targetCount}

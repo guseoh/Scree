@@ -41,6 +41,10 @@ public final class ScreeServerMain {
     static int executeCli(String[] args, PrintStream out, PrintStream err) throws Exception {
         CliCommand command;
         try {
+            if (args.length > 0 && "load-check".equals(args[0])) {
+                if (args.length != 2) throw new IllegalArgumentException("Expected load-check config.json");
+                return LoadCheck.run(Path.of(args[1]), out);
+            }
             if (args.length > 0 && "patterns".equals(args[0])) {
                 var runs = new java.util.TreeMap<Integer, AnalyzedCapture>();
                 for (int i = 1; i < args.length; i++) {
@@ -423,6 +427,9 @@ public final class ScreeServerMain {
 
                   scree analyze <events.jsonl> [--format text|json|md] [--output <file>]
                   scree compare <base.jsonl> <target.jsonl> [--format text|json|md] [--output <file>]
+                  scree load-check config.json
+                    Compare repeated k6 summaries with route SQL and acquisition budgets.
+
                   scree patterns 1=small.jsonl 5=medium.jsonl 20=large.jsonl
                     Compare SQL calls per request for at least three fixture sizes.
 
