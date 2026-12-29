@@ -88,6 +88,11 @@ public final class SqliteCaptureStore implements CaptureStore {
     }
 
     @Override
+    public List<PoolWaits.Pool> poolWaits(String captureId) {
+        return connectionManager.withReader(conn -> PoolWaits.load(conn, captureId));
+    }
+
+    @Override
     public Optional<CaptureOverview> findOverview(String captureId) {
         return queryDao.findOverview(captureId);
     }

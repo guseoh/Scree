@@ -198,6 +198,10 @@ public final class ScreeApiServlet extends HttpServlet {
                     handleReindex(captureId, resp);
                     return;
                 }
+                if ("GET".equals(method) && "pool-waits".equals(sub)) {
+                    writeJson(resp, HttpServletResponse.SC_OK, store.poolWaits(captureId));
+                    return;
+                }
                 if ("GET".equals(method) && "overview".equals(sub)) {
                     var overview = store.findOverview(captureId);
                     if (overview.isEmpty()) {

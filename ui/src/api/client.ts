@@ -120,6 +120,9 @@ export const api = {
       { method: 'POST' },
     ),
 
+  poolWaits: (captureId: string, signal?: AbortSignal) =>
+    requestJson<import('../types/scree').PoolWaits>(`/api/captures/${encodeURIComponent(captureId)}/pool-waits`, { signal }),
+
   getOverview: (captureId: string, signal?: AbortSignal) =>
     requestJson<CaptureOverview>(`/api/captures/${encodeURIComponent(captureId)}/overview`, { signal }),
 

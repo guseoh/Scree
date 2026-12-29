@@ -1,4 +1,5 @@
 import { AlertTriangle, ArrowUpRight, CheckCircle2, FileText } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useOverview } from '../api/queries';
@@ -12,6 +13,11 @@ export function OverviewPage({ onSelectLease }: { onSelectLease: (leaseId: numbe
   const { id } = useParams();
   const navigate = useNavigate();
   const query = useOverview(id);
+  const pools = useQuery({
+    queryKey: ['pool-waits', id],
+    queryFn: ({ signal }) => api.poolWaits(id!, signal),
+    enabled: !!id && query.data?.status === 'COMPLETED',
+  });
 
   if (query.isLoading) return <div className="empty-state">{t.loading}</div>;
   if (query.error) return <ErrorBanner error={query.error} />;
@@ -328,6 +334,34 @@ export function OverviewPage({ onSelectLease }: { onSelectLease: (leaseId: numbe
           ))}
         </div>
       </div>
+
+      {pools.error && <ErrorBanner error={pools.error} />}
+      {query.data?.status === 'COMPLETED' && pools.data?.map((p) => (
+        <section className="card" key={p.name ?? ''}>
+          <div className="card-title">
+            {p.name ?? '—'} · Peak {p.peak}/{p.capacity ?? '?'}
+            {p.capacity && p.capacity > 0 ? ' (' + Math.round(100 * p.peak / p.capacity) + '%)' : ''}
+            {' · '}P95 {p.waits.length ? formatMs(p.p95Ms) : '—'} · {locale === 'ko' ? '실패' : 'Failures'} {p.failures}
+          </div>
+          <p>{locale === 'ko' ? '실패 우선 상위 10건 · 같은 풀에서 겹친 점유자 최대 10명 (인과 미확정)'
+            : 'Top 10 attempts, failures first · Up to 10 overlapping holders in this pool. Causality unknown.'}</p>
+          {p.waits.map((w) => (
+            <details key={w.attemptId}>
+              <summary style={{ cursor: 'pointer', padding: '6px 0' }}>
+                #{w.attemptId} {w.route ?? '—'} · {w.failed ? 'FAIL · ' : ''}{formatMs(w.ms)}
+              </summary>
+              {!w.holders.length && (locale === 'ko' ? '관측된 점유자 없음' : 'No observed holders')}
+              {w.holders.map((h) => (
+                <div key={h.leaseId}>
+                  <button className="link-btn" onClick={() => onSelectLease(h.leaseId)}>Lease #{h.leaseId}</button>
+                  {' '}{h.route ?? '—'} · {formatMs(h.overlapMs)}
+                  {h.sameRequest && (locale === 'ko' ? ' · 동일 요청' : ' · same request')}
+                </div>
+              ))}
+            </details>
+          ))}
+        </section>
+      ))}
 
       <div className="card">
         <div className="card-title">{t.topRoutesTitle(o.topRoutes.length)}</div>

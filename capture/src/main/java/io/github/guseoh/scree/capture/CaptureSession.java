@@ -141,7 +141,7 @@ public class CaptureSession implements AutoCloseable {
                 config.sqlFingerprintMode().name(),
                 config.lockPollIntervalMs(),
                 config.capacity(),
-                config.drainTimeout().toMillis()
+                config.drainTimeout().toMillis(), config.poolLimits()
         );
         writerThread = Thread.ofPlatform().daemon().name("scree-jsonl").start(() -> writeCapture(writer, start));
     }

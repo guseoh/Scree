@@ -140,7 +140,7 @@ public final class CaptureController implements AutoCloseable {
                 mode,
                 poolInfo.poolName(),
                 poolInfo.maxPoolSize(),
-                pollInterval
+                pollInterval, poolInfo.limits()
         );
 
         synchronized (lifecycleLock) {
@@ -368,7 +368,10 @@ public final class CaptureController implements AutoCloseable {
             ActiveCaptureInfo currentCapture
     ) {}
 
-    public record PoolInfo(String poolName, Integer maxPoolSize) {
+    public record PoolInfo(String poolName, Integer maxPoolSize, java.util.Map<String, Integer> limits) {
+        public PoolInfo(String name, Integer max) {
+            this(name, max, name != null && max != null ? java.util.Map.of(name, max) : java.util.Map.of());
+        }
         public static final PoolInfo UNKNOWN = new PoolInfo(null, null);
     }
 

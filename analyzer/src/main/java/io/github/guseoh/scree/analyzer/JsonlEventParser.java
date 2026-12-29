@@ -53,7 +53,9 @@ public final class JsonlEventParser {
                     textOrDefault(n, "sqlFingerprintMode", "OFF"),
                     intOrNull(n, "lockPollIntervalMs"),
                     n.path("bufferCapacity").asInt(0),
-                    n.path("drainTimeoutMillis").asLong(0L)
+                    n.path("drainTimeoutMillis").asLong(0L),
+                    n.path("poolLimits").isObject() ? MAPPER.convertValue(n.get("poolLimits"),
+                            new tools.jackson.core.type.TypeReference<java.util.Map<String, Integer>>() {}) : java.util.Map.of()
             );
             case "HTTP_REQUEST" -> new HttpRequestEvent(
                     schemaVersion, captureId, eventId, type, start, end, duration,

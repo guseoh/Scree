@@ -307,8 +307,9 @@ class SqliteCaptureStoreTest {
     @Test
     void includesFailedAcquiresInRouteWaitsEvenWithoutALease() {
         List<ScreeEvent> events = sampleEvents("waits", "waits", 1, 42L);
-        events.removeLast();
-        events.removeLast();
+        events.removeIf(e -> e instanceof CaptureEndEvent || e instanceof HttpRequestEvent);
+        events.add(new LeaseAcquireEvent(2, "waits", 90, "LEASE_ACQUIRE", 0, 100 * MS, 100 * MS,
+                3, 3L, null, "hikari", 4L, null, "FAILURE", null, null, null));
         for (long id = 1; id <= 2; id++) {
             events.add(new LeaseAcquireEvent(2, "waits", 100 + id, "LEASE_ACQUIRE", 30 * MS, 530 * MS, 500 * MS,
                     id, id, null, "hikari", id + 1, null, "FAILURE", null, null, null));
@@ -325,6 +326,13 @@ class SqliteCaptureStoreTest {
             store.initialize();
             store.upsertCaptureStart((CaptureStartEvent) events.getFirst(), temp.resolve("waits.jsonl"));
             store.finalizeCapture("waits", analyzed, 1000L, events.size());
+            var pool = store.poolWaits("waits").getFirst();
+            assertEquals(1, pool.peak());
+            assertEquals(10, pool.capacity());
+            assertEquals(3, pool.failures());
+            assertEquals(1L, pool.waits().stream().filter(w -> w.attemptId() == 4L)
+                    .findFirst().orElseThrow().holders().getFirst().leaseId());
+            assertEquals(500.0, pool.p95Ms());
             assertEquals(routes, store.findOverview("waits").orElseThrow().topRoutes());
         }
     }
