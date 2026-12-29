@@ -6,6 +6,9 @@ import { useI18n } from '../../i18n';
 import { AttributionPill, ErrorBanner } from '../common/CommonBadges';
 import { categoryColor, formatNanosAsMs, formatPercent } from '../common/format';
 
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../../api/client';
+
 type DrawerTab = 'ops' | 'slices' | 'locks';
 
 export function InspectorDrawer({
@@ -28,6 +31,15 @@ export function InspectorDrawer({
   const resizeState = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
   const detailQuery = useLeaseDetail(captureId, isLive ? null : leaseId);
+  const requestId = detailQuery.data?.acquiredRequestId;
+  const flow = useQuery({
+    queryKey: ['request-flow', captureId, requestId],
+    enabled: !isLive && !!captureId && requestId != null,
+    queryFn: ({ signal }) => api.requestFlow(captureId!, requestId!, signal),
+  });
+  const steps = flow.data ?? [];
+  const origin = steps[0]?.startNanos ?? 0;
+  const span = steps.reduce((m, step) => Math.max(m, step.endNanos - origin), 1);
 
   useEffect(() => {
     setShowAllSlices(false);
@@ -59,6 +71,7 @@ export function InspectorDrawer({
   };
 
   const d = detailQuery.data;
+
   const visibleSlices = d ? (showAllSlices ? d.slices : d.slices.slice(0, 30)) : [];
 
   return (
@@ -134,6 +147,26 @@ export function InspectorDrawer({
             )}
           </div>
 
+          {requestId != null && (
+            <details style={{ maxHeight: 310, overflow: 'auto' }}>
+              <summary style={{ cursor: 'pointer' }}>{locale === 'ko' ? '요청 흐름' : 'Request flow'} #{requestId} ({steps.length})</summary>
+              {flow.error && <span role="alert">{flow.error.message}</span>}
+              {steps.map((s, i) => (
+                <div key={i} style={{ marginTop: 8, overflowWrap: 'anywhere' }}>
+                  <div style={{ background: 'var(--border)', height: 5 }}>
+                    <div style={{ background: 'var(--text-primary, currentColor)', height: 5, minWidth: 1,
+                      marginLeft: ((s.startNanos - origin) / span * 100) + '%',
+                      width: ((s.endNanos - s.startNanos) / span * 100) + '%' }} />
+                  </div>
+                  <small>+{((s.startNanos - origin) / 1e6).toFixed(2)} ms · {s.kind} · {s.outcome} · {((s.endNanos - s.startNanos) / 1e6).toFixed(2)} ms</small>
+                  {s.transactionId != null && <small> TX #{s.transactionId}</small>}
+                  {s.leaseId != null && <button className="link-btn" onClick={() => onSelectLease(s.leaseId!)}>Lease #{s.leaseId}</button>}
+                  {s.fingerprint && <code> {s.fingerprint.slice(0, 12)}</code>}
+                  {s.site && <div className="mono">{s.site}</div>}
+                </div>
+              ))}
+            </details>
+          )}
           {d.callSite && (
             <div
               className="mono"

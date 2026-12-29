@@ -89,7 +89,7 @@ public final class JsonlEventParser {
                     textOrDefault(n, "outcome", "UNKNOWN"),
                     textOrNull(n, "mysqlSessionStatus"),
                     longOrNull(n, "mysqlConnectionId"),
-                    readError(n.get("error"))
+                    readError(n.get("error")), textOrNull(n, "callSite")
             );
             case "JDBC_EXECUTE" -> new JdbcExecuteEvent(
                     schemaVersion, captureId, eventId, type, start, end, duration,
@@ -105,7 +105,7 @@ public final class JsonlEventParser {
                     textOrNull(n, "sqlTemplate"),
                     textOrNull(n, "sqlKind"),
                     textOrDefault(n, "outcome", "UNKNOWN"),
-                    readError(n.get("error"))
+                    readError(n.get("error")), textOrNull(n, "callSite")
             );
             case "JDBC_COMMIT" -> new JdbcCommitEvent(
                     schemaVersion, captureId, eventId, type, start, end, duration,

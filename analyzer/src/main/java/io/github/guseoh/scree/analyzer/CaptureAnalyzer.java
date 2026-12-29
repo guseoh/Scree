@@ -108,6 +108,7 @@ public final class CaptureAnalyzer {
         private long eventCount;
         private long maxOffset;
 
+        private final List<AnalyzedCapture.Site> sites = new ArrayList<>();
         private final List<HttpRequestEvent> httpEvents = new ArrayList<>();
         private final Map<Long, List<TxBoundaryEvent>> txBoundaries = new HashMap<>();
         private final List<LeaseAcquireEvent> acquireEvents = new ArrayList<>();
@@ -142,8 +143,14 @@ public final class CaptureAnalyzer {
                         txBoundaries.computeIfAbsent(t.transactionId(), ignored -> new ArrayList<>()).add(t);
                     }
                 }
-                case LeaseAcquireEvent a -> acquireEvents.add(a);
-                case JdbcExecuteEvent ex -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(ex));
+                case LeaseAcquireEvent a -> {
+                    acquireEvents.add(a);
+                    if (a.callSite() != null) sites.add(new AnalyzedCapture.Site("ACQUIRE", a.acquireAttemptId(), a.callSite()));
+                }
+                case JdbcExecuteEvent ex -> {
+                    addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(ex));
+                    if (ex.callSite() != null) sites.add(new AnalyzedCapture.Site("SQL", ex.eventId(), ex.callSite()));
+                }
                 case JdbcCommitEvent c -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(c));
                 case JdbcRollbackEvent r -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(r));
                 case JdbcOtherEvent o -> addOp(allOps, opsByLease, JdbcOperationMapper.fromEvent(o));
@@ -509,7 +516,7 @@ public final class CaptureAnalyzer {
                 run, List.copyOf(requests), List.copyOf(transactions), List.copyOf(physicalSessions),
                 List.copyOf(acquireAttempts), List.copyOf(leases), List.copyOf(allOps),
                 List.copyOf(allSlices), sqlResult.hotspots(), List.copyOf(pollSamples),
-                List.copyOf(lockEdges), overview
+                List.copyOf(lockEdges), List.copyOf(acc.sites), overview
         );
     }
 

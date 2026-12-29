@@ -90,6 +90,13 @@ final class SqliteSchema {
                 )
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS diagnostic_sites (
+                  capture_id TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
+                  kind TEXT NOT NULL, source_id INTEGER NOT NULL, frame TEXT NOT NULL,
+                  PRIMARY KEY (capture_id, kind, source_id)
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS transactions (
                   capture_id         TEXT NOT NULL REFERENCES capture_runs(capture_id) ON DELETE CASCADE,
                   transaction_id     INTEGER NOT NULL,

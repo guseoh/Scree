@@ -15,8 +15,11 @@ public record AnalyzedCapture(
         List<SqlHotspotRecord> sqlHotspots,
         List<LockPollSampleRecord> lockPollSamples,
         List<LockWaitEdgeRecord> lockWaitEdges,
+        List<Site> sites,
         CaptureOverview overview
 ) {
+    public record Site(String kind, long sourceId, String frame) {}
+
     public record CaptureRunRecord(
             String captureId,
             String label,

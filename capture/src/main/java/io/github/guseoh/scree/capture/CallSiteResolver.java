@@ -3,10 +3,15 @@ package io.github.guseoh.scree.capture;
 import java.util.List;
 
 /**
- * Lightweight StackWalker-based call-site resolver invoked ONLY on slow leases (>= threshold)
- * so fast leases incur zero stack-walking overhead.
+ * Walk stacks on slow releases and, when explicitly enabled, on acquisition and SQL execution.
  */
 public final class CallSiteResolver {
+    private static final boolean TRACE = Boolean.getBoolean("scree.callSites");
+
+    static String diagnosticSite() {
+        return TRACE ? resolveApplicationCallSite() : null;
+    }
+
     private static final StackWalker WALKER = StackWalker.getInstance();
     private static final List<String> INFRA_PREFIXES = List.of(
             "java.", "javax.", "jdk.", "sun.", "jakarta.",

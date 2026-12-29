@@ -237,6 +237,15 @@ public final class ScreeApiServlet extends HttpServlet {
                     handleMarkdownExport(captureId, resp);
                     return;
                 }
+                if ("GET".equals(method) && "requests".equals(segments[2])) {
+                    try {
+                        long id = Long.parseLong(segments[3]);
+                        writeJson(resp, HttpServletResponse.SC_OK, store.requestFlow(captureId, id));
+                    } catch (NumberFormatException badId) {
+                        writeError(resp, 400, "INVALID_REQUEST_ID", "Invalid request ID");
+                    }
+                    return;
+                }
                 if ("GET".equals(method) && "leases".equals(segments[2])) {
                     handleLeaseDetail(captureId, segments[3], resp);
                     return;

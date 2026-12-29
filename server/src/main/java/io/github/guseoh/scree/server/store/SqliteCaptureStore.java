@@ -88,6 +88,11 @@ public final class SqliteCaptureStore implements CaptureStore {
     }
 
     @Override
+    public List<RequestFlow> requestFlow(String captureId, long requestId) {
+        return connectionManager.withReader(conn -> RequestFlow.load(conn, captureId, requestId));
+    }
+
+    @Override
     public List<PoolWaits.Pool> poolWaits(String captureId) {
         return connectionManager.withReader(conn -> PoolWaits.load(conn, captureId));
     }
