@@ -80,6 +80,8 @@
 
 - 지속 부하 및 처리량 검증 · 2026-12-30 · [실측 결과](../../results/improvement-k6-capacity.md) · k6 2.4.0, MySQL 8.0.42, 160건/초 20분 192,000건 성공. 1~64 VU 및 250·320건/초 비교에서 풀 1개 기준 획득 타임아웃 17건 확인. 풀 4개와 Fetch Join 비교, 캡처 비용 분석 및 예외 경로 HTTP 상태 불일치 기록. 학습 확인 대기.
 
+- HTTP 상태 및 계측 비용 개선 · [재측정 결과](../../results/improvement-http-overhead.md) · 오류 디스패치와 비동기 완료 시점의 상태 기록, JSON 생성기 재사용 및 선택적 호출 위치 수집. `gradlew --offline :core:test :capture:test :analyzer:test :starter:test --tests "*HttpStatusTest" --tests "*RuntimeEvidenceTest" --tests "*ScreeAutoConfigurationTest" :testbed:bootJar` 통과. k6 HTTP 500 응답 470건 일치, 이벤트 유실 0건. 호스트 부하 편차로 처리량 개선폭은 미확정. 학습 확인 대기.
+
 ### P0 진단 정확도 수정 (2026-12-29 · 로컬 작업 트리)
 
 - 구현 완료. 라우트 대기 P95는 요청에 연결된 실패 시도까지 포함한다. 락 순환 후보와 최상위 차단자는 성공한 표본별로 판정한 뒤 중복을 제거한다. 전체 그래프에는 누적 관측 관계를 유지한다.

@@ -160,6 +160,7 @@ class MeasurementFaultIsolationTest {
             case "getContextPath" -> "";
             case "getMethod" -> "GET";
             case "getDispatcherType" -> DispatcherType.REQUEST;
+            case "isAsyncStarted" -> false;
             case "getAttribute", "setAttribute", "removeAttribute" -> null;
             default -> throw new UnsupportedOperationException(method);
         });

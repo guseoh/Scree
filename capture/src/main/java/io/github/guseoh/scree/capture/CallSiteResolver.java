@@ -8,6 +8,10 @@ import java.util.List;
 public final class CallSiteResolver {
     private static final boolean TRACE = Boolean.getBoolean("scree.callSites");
 
+    static boolean enabled() {
+        return TRACE;
+    }
+
     static String diagnosticSite() {
         return TRACE ? resolveApplicationCallSite() : null;
     }

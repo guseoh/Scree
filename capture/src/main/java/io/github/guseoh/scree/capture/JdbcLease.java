@@ -28,29 +28,31 @@ final class JdbcLease {
     private final String poolName;
     private final long id;
     private final long leaseStartNanos;
+    private final boolean traceSite;
     private final Long acquiredRequestId;
     private final Long acquiredTransactionId;
     private final AtomicBoolean returned = new AtomicBoolean();
 
     private JdbcLease(Connection delegate, CaptureSession capture, String poolName, long id,
-                      CaptureSession.Observation acquired, long leaseStartNanos) {
+                      CaptureSession.Observation acquired, long leaseStartNanos, boolean traceSite) {
         this.delegate = delegate;
         this.capture = capture;
         this.poolName = poolName;
         this.id = id;
         this.leaseStartNanos = leaseStartNanos;
+        this.traceSite = traceSite;
         this.acquiredRequestId = acquired.requestId();
         this.acquiredTransactionId = acquired.transactionId();
     }
 
     static Connection wrap(Connection delegate, CaptureSession capture, String poolName, long id,
                            CaptureSession.Observation acquired) {
-        return wrap(delegate, capture, poolName, id, acquired, capture.now());
+        return wrap(delegate, capture, poolName, id, acquired, capture.now(), capture.sampleCallSite());
     }
 
     static Connection wrap(Connection delegate, CaptureSession capture, String poolName, long id,
-                           CaptureSession.Observation acquired, long leaseStartNanos) {
-        JdbcLease lease = new JdbcLease(delegate, capture, poolName, id, acquired, leaseStartNanos);
+                           CaptureSession.Observation acquired, long leaseStartNanos, boolean traceSite) {
+        JdbcLease lease = new JdbcLease(delegate, capture, poolName, id, acquired, leaseStartNanos, traceSite);
         return new LeasedConnection(delegate, lease);
     }
 
@@ -163,7 +165,7 @@ final class JdbcLease {
                         sql == null ? null : sql.fingerprint(),
                         capture.templateFor(sql),
                         sql == null ? null : sql.kind().name(),
-                        outcome, error, CallSiteResolver.diagnosticSite()
+                        outcome, error, traceSite || failure != null ? CallSiteResolver.diagnosticSite() : null
                 );
                 case "JDBC_COMMIT" -> new JdbcCommitEvent(
                         ScreeEvent.SCHEMA_VERSION, capture.captureId(), eventId, type, start, end, duration,

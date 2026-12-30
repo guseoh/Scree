@@ -84,7 +84,8 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
             long attemptId = capture.id();
             long leaseId = capture.id();
             OptionalLong sessionId = DbSessionIdResolver.read(raw);
-            wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call, end);
+            boolean traceSite = capture.sampleCallSite();
+            wrapped = JdbcLease.wrap(raw, capture, poolName, leaseId, call, end, traceSite);
             event = new LeaseAcquireEvent(
                     ScreeEvent.SCHEMA_VERSION, capture.captureId(), capture.nextEventId(),
                     "LEASE_ACQUIRE", call.start(), end, end - call.start(),
@@ -92,7 +93,7 @@ public final class InstrumentedDataSource extends DelegatingDataSource {
                     poolName, attemptId, leaseId, "SUCCESS",
                     sessionId.isPresent() ? "AVAILABLE" : "UNAVAILABLE",
                     sessionId.isPresent() ? sessionId.getAsLong() : null,
-                    null, CallSiteResolver.diagnosticSite()
+                    null, traceSite ? CallSiteResolver.diagnosticSite() : null
             );
         } catch (Throwable measurementFailure) {
             capture.abandon(call);

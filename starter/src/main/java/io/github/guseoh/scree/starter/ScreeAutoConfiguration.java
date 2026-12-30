@@ -261,6 +261,8 @@ public class ScreeAutoConfiguration {
             );
             FilterRegistrationBean<CaptureRequestFilter> reg = new FilterRegistrationBean<>(filter);
             reg.setName("screeCaptureRequestFilter");
+            reg.setDispatcherTypes(jakarta.servlet.DispatcherType.REQUEST, jakarta.servlet.DispatcherType.ERROR);
+            reg.setAsyncSupported(true);
             reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
             reg.addUrlPatterns("/*");
             return reg;
