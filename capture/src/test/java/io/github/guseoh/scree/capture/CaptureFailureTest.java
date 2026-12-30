@@ -29,6 +29,43 @@ class CaptureFailureTest {
     private static final Duration DRAIN = Duration.ofSeconds(3);
 
     @Test
+    @org.junit.jupiter.api.parallel.ResourceLock(org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
+    void samplesSuccessfulLeasesIndependentlyPerCapture() {
+        String key = "scree.callSiteSampleEvery";
+        String previous = System.setProperty(key, "3");
+        try (var first = new CaptureSession(new StringWriter(), 16, DRAIN);
+             var second = new CaptureSession(new StringWriter(), 16, DRAIN)) {
+            assertFalse(first.sampleCallSite(false));
+            assertTrue(first.sampleCallSite(true));
+            assertFalse(first.sampleCallSite(true));
+            assertFalse(first.sampleCallSite(true));
+            assertTrue(first.sampleCallSite(true));
+            assertTrue(second.sampleCallSite(true));
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
+        }
+    }
+
+    @Test
+    void unresolvedErrorIsWrittenOnceWithUnknownStatusOnClose() {
+        var output = new StringWriter();
+        var capture = new CaptureSession(output, 16, DRAIN);
+        var call = capture.begin();
+        var event = new io.github.guseoh.scree.core.event.HttpRequestEvent(
+                2, capture.captureId(), capture.nextEventId(), "HTTP_REQUEST",
+                call.start(), call.start(), 0, call.threadId(), 1L, null, "GET", "/orders",
+                0, "FAILURE", null);
+        capture.deferHttp(call, event);
+        capture.close();
+        capture.finishHttp(call, 500, null);
+        var requests = events(output).stream().filter(e -> type(e, "HTTP_REQUEST")).toList();
+        assertEquals(1, requests.size());
+        assertEquals(0, requests.getFirst().path("httpStatus").asInt());
+        assertEquals("COMPLETE", events(output).getLast().path("status").asString());
+    }
+
+    @Test
     void releaseFailureKeepsTheLeaseOpenUntilTheDelegateSucceeds() throws SQLException {
         StringWriter output = new StringWriter();
         SQLException original = new SQLException("sensitive-close-error", "HY000", 42);

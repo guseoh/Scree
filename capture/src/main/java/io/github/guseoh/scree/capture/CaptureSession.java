@@ -2,6 +2,7 @@ package io.github.guseoh.scree.capture;
 
 import io.github.guseoh.scree.core.event.CaptureEndEvent;
 import io.github.guseoh.scree.core.event.CaptureStartEvent;
+import io.github.guseoh.scree.core.event.HttpRequestEvent;
 import io.github.guseoh.scree.core.event.JdbcExecuteEvent;
 import io.github.guseoh.scree.core.event.NormalizedSql;
 import io.github.guseoh.scree.core.event.SafeError;
@@ -20,7 +21,9 @@ import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -54,6 +57,24 @@ public class CaptureSession implements AutoCloseable {
     private final CaptureConfig config;
     private final Path eventsPath;
     private final AtomicLong ids = new AtomicLong();
+    private final int callSiteSampleEvery = sampleInterval();
+    private final AtomicLong sampledLeases = new AtomicLong();
+
+    private static int sampleInterval() {
+        try {
+            return Math.max(1, Integer.getInteger("scree.callSiteSampleEvery", 1));
+        } catch (SecurityException ignored) {
+            return 1;
+        }
+    }
+
+    boolean sampleCallSite() {
+        return sampleCallSite(CallSiteResolver.enabled());
+    }
+
+    boolean sampleCallSite(boolean enabled) {
+        return enabled && (callSiteSampleEvery == 1 || sampledLeases.getAndIncrement() % callSiteSampleEvery == 0);
+    }
     private final AtomicLong eventIds = new AtomicLong();
     private final AtomicLong pollIds = new AtomicLong();
     private final AtomicLong state = new AtomicLong(ACCEPTING_BIT);
@@ -70,6 +91,9 @@ public class CaptureSession implements AutoCloseable {
     private final AtomicLong sealedInFlight = new AtomicLong(-1L);
     private final ArrayBlockingQueue<ScreeEvent> queue;
     private final Set<String> fullTemplatesSent = ConcurrentHashMap.newKeySet();
+    // Only deferred requests use this lock. Never retain servlet objects in a capture.
+    private final Map<Observation, HttpRequestEvent> pendingHttp =
+            new HashMap<>();
     private final Thread writerThread;
     final CaptureContext context = new CaptureContext();
 
@@ -340,9 +364,9 @@ public class CaptureSession implements AutoCloseable {
         int batchSize = config.flushBatchSize();
         List<ScreeEvent> batch = new ArrayList<>(batchSize);
         long unFlushedCount = 0L;
-        try (output) {
-            ScreeEventJson.writeLine(output, start);
-            output.flush();
+        try (output; var generator = ScreeEventJson.generator(output)) {
+            ScreeEventJson.writeLine(generator, start);
+            generator.flush();
             long lastFlush = System.nanoTime();
             while (true) {
                 boolean accepting = isAccepting();
@@ -357,20 +381,20 @@ public class CaptureSession implements AutoCloseable {
                         queue.drainTo(batch, batchSize - 1);
                     }
                     for (ScreeEvent event : batch) {
-                        ScreeEventJson.writeLine(output, event);
+                        ScreeEventJson.writeLine(generator, event);
                         unFlushedCount++;
                     }
                     boolean reachedBatch = batch.size() >= batchSize;
                     batch.clear();
                     long elapsed = System.nanoTime() - lastFlush;
                     if (reachedBatch || elapsed >= flushIntervalNanos || !isAccepting()) {
-                        output.flush();
+                        generator.flush();
                         written.addAndGet(unFlushedCount);
                         unFlushedCount = 0L;
                         lastFlush = System.nanoTime();
                     }
                 } else if (System.nanoTime() - lastFlush >= flushIntervalNanos) {
-                    output.flush();
+                    generator.flush();
                     if (unFlushedCount > 0L) {
                         written.addAndGet(unFlushedCount);
                         unFlushedCount = 0L;
@@ -378,7 +402,7 @@ public class CaptureSession implements AutoCloseable {
                     lastFlush = System.nanoTime();
                 }
             }
-            output.flush();
+            generator.flush();
             if (unFlushedCount > 0L) {
                 written.addAndGet(unFlushedCount);
             }
@@ -407,8 +431,8 @@ public class CaptureSession implements AutoCloseable {
                     summary.observationFailures(),
                     summary.sqlAnalysisFailures()
             );
-            ScreeEventJson.writeLine(output, end);
-            output.flush();
+            ScreeEventJson.writeLine(generator, end);
+            generator.flush();
             writeMetaQuietly(summary, endNow);
         } catch (ClosedByInterruptException interruptedIo) {
             if (drainTimedOut) {
@@ -479,7 +503,44 @@ public class CaptureSession implements AutoCloseable {
         }
     }
 
+    void deferHttp(Observation call, HttpRequestEvent fallback) {
+        synchronized (pendingHttp) {
+            if (!isAccepting() || pendingHttp.size() >= config.capacity()) {
+                record(call, fallback, 0);
+            } else {
+                pendingHttp.put(call, fallback);
+            }
+        }
+    }
+
+    void finishHttp(Observation call, int status, Throwable failure) {
+        synchronized (pendingHttp) {
+            var initial = pendingHttp.remove(call);
+            if (initial == null) return;
+            try {
+                long end = now();
+                var error = initial.error() != null ? initial.error() : safeError(failure);
+                var event = new HttpRequestEvent(
+                        initial.schemaVersion(), captureId, initial.eventId(), initial.type(),
+                        call.start(), end, end - call.start(), call.threadId(), call.requestId(),
+                        call.transactionId(), initial.httpMethod(), initial.route(), status,
+                        error == null && status >= 100 && status < 400 ? "SUCCESS" : "FAILURE", error);
+                record(call, event, 0);
+            } catch (Throwable ignored) {
+                abandon(call);
+            }
+        }
+    }
+
     private void seal() {
+        synchronized (pendingHttp) {
+            pendingHttp.forEach((call, event) -> record(call, event, 0));
+            pendingHttp.clear();
+            sealQueue();
+        }
+    }
+
+    private void sealQueue() {
         while (true) {
             long current = state.get();
             if ((current & ACCEPTING_BIT) == 0L) {
